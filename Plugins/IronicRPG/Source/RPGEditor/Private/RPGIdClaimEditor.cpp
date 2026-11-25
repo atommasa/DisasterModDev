@@ -8,11 +8,13 @@
 #include "RPGIdClaimAdapter.h"
 #include "RPGIdPendingReservationCoordinator.h"
 #include "RPGReleaseSealService.h"
+#include "RPGIdMigrationSave.h"
 
 #include "Assets/RPGAssetManager.h"
 #include "Assets/RPGPrimaryAsset.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor.h"
+#include "Engine/Blueprint.h"
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
 #include "RPGSettings.h"
@@ -36,13 +38,14 @@ namespace
 
 	URPGPrimaryAsset* GetOwner(const TArray<TWeakObjectPtr<UObject>>& Owners)
 	{
-		return Owners.Num() == 1 ? Cast<URPGPrimaryAsset>(Owners[0].Get()) : nullptr;
+		return Owners.Num() == 1 ? URPGPrimaryAsset::ResolveDefinition(Owners[0].Get()) : nullptr;
 	}
 
 	bool IsWorkspaceOwner(const URPGPrimaryAsset* Asset)
 	{
-		return IsValid(Asset) && Asset->IsAsset() && !Asset->IsTemplate() && !Asset->HasAnyFlags(RF_Transient)
-			&& Asset->GetOutermost() != GetTransientPackage() && !Asset->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor);
+		const UObject* Owner = Asset ? Asset->GetAssetOwner() : nullptr;
+		return IsValid(Owner) && Owner->IsAsset() && !Owner->IsTemplate() && !Owner->HasAnyFlags(RF_Transient)
+			&& Owner->GetOutermost() != GetTransientPackage() && !Owner->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor);
 	}
 
 	FRPGIdClaimResult CheckOwner(const TArray<TWeakObjectPtr<UObject>>& Owners)
@@ -56,9 +59,9 @@ namespace
 		if (!IsWorkspaceOwner(Owner))
 		{
 			return Result(ERPGIdClaimResult::UnsupportedOwner,
-				LOCTEXT("Owner", "Select one top-level RPG asset. Templates, transient objects and multi-selection cannot claim an Id."));
+				LOCTEXT("Owner", "Select one top-level RPG asset or supported Blueprint definition. Transient objects and multi-selection cannot claim an Id."));
 		}
-		UClass* Class = Owner->GetClass();
+		UClass* Class = Owner->GetAssetTypeClass();
 		if (!RPGIdClaimPrivate::FindAdapter(Class))
 		{
 			return Result(ERPGIdClaimResult::UnsupportedOwner, LOCTEXT("Class", "This owner class has no Claim authoring adapter. SubGameZone is frozen as a legacy owner."));
@@ -85,15 +88,16 @@ namespace
 		}
 		FPrimaryAssetTypeInfo TypeInfo;
 		const FString PackageName = Owner->GetOutermost()->GetName();
-		const FString SupportedRoot = TEXT("/Game/DataAssets/") + Type.ToString() + TEXT("/");
-		if (!Manager->GetPrimaryAssetTypeInfo(Type, TypeInfo) || TypeInfo.bHasBlueprintClasses || TypeInfo.AssetBaseClassLoaded != Class
+		const FString SupportedRoot = Owner->UsesBlueprintAssets() ? TEXT("/Game/") : TEXT("/Game/DataAssets/") + Type.ToString() + TEXT("/");
+		if (!Manager->GetPrimaryAssetTypeInfo(Type, TypeInfo) ||
+			TypeInfo.bHasBlueprintClasses != Owner->UsesBlueprintAssets() || TypeInfo.AssetBaseClassLoaded != Class
 			|| !PackageName.StartsWith(SupportedRoot) || !TypeInfo.AssetScanPaths.ContainsByPredicate([&PackageName](const FString& Path)
 			{
 				return PackageName == Path || PackageName.StartsWith(Path.EndsWith(TEXT("/")) ? Path : Path + TEXT("/"));
 			}))
 		{
 			return Result(ERPGIdClaimResult::UnsupportedOwner,
-				LOCTEXT("Path", "Claim editing requires a registered native type under /Game/DataAssets/<Type>/. "
+				LOCTEXT("Path", "Claim editing requires a registered asset type and supported content root. "
 					"Other paths still participate in collision checks."));
 		}
 		FString Filename;
@@ -133,7 +137,7 @@ namespace
 		}
 		for (const auto& Entry : Owners)
 		{
-			if (Entry.Key != FSoftObjectPath(&Owner) && Entry.Value == Candidate.Id)
+			if (Entry.Key != FSoftObjectPath(Owner.GetAssetOwner()) && Entry.Value == Candidate.Id)
 			{
 				Audit.Conflicts.Add(Entry.Key);
 			}
@@ -200,6 +204,34 @@ namespace
 
 }
 
+FRPGIdClaimResult RPGIdClaimPrivate::PreflightReferenceRename(const FRPGIdClaimRequest& Request)
+{
+	FRPGIdClaimResult Check = CheckOwner(Request.Owners);
+	if (!Check.CanApply())
+	{
+		return Check;
+	}
+	const URPGPrimaryAsset& Owner = *GetOwner(Request.Owners);
+	if (Owner.GetId() != Request.ExpectedId)
+	{
+		return Result(ERPGIdClaimResult::StaleRequest, LOCTEXT("RenameStale", "The owner Id changed. Check a new draft before renaming."));
+	}
+	if (!ValidCandidate(Owner, Request.ExpectedId) || !ValidCandidate(Owner, Request.Candidate)
+		|| Request.ExpectedId == Request.Candidate)
+	{
+		return Result(ERPGIdClaimResult::InvalidFormatOrType,
+			LOCTEXT("RenameFormat", "Reference Rename requires distinct same-type Ids with the registered prefix and numeric length."));
+	}
+	FText Error;
+	if (!FRPGIdMigrationSave::CheckReady(Error) || !FRPGIdPendingReservationCoordinator::CheckWorkspaceClean(Error)
+		|| !FRPGIdPendingReservationCoordinator::CheckOwnerReadyForMutation(Owner, Error)
+		|| !FRPGIdPendingReservationCoordinator::CheckCandidate(&Owner, Request.Candidate, Error))
+	{
+		return Result(ERPGIdClaimResult::NotEditable, Error);
+	}
+	return Check;
+}
+
 FRPGIdClaimResult RPGIdClaimPrivate::ReadOwners(TMap<FSoftObjectPath, FName>& OutOwners)
 {
 	// Snapshot on explicit checks and validation only. Never cache across Apply or scan on Slate repaint.
@@ -210,11 +242,11 @@ FRPGIdClaimResult RPGIdClaimPrivate::ReadOwners(TMap<FSoftObjectPath, FName>& Ou
 			LOCTEXT("Scanning", "Full mounted asset discovery has not completed. Check again after the editor finishes discovering assets."));
 	}
 	TMap<FSoftObjectPath, FName> Loaded;
-	for (TObjectIterator<URPGPrimaryAsset> It; It; ++It)
+	for (TObjectIterator<URPGPrimaryAsset> It(RF_NoFlags); It; ++It)
 	{
 		if (IsWorkspaceOwner(*It))
 		{
-			Loaded.Add(FSoftObjectPath(*It), It->GetId().Id);
+			Loaded.Add(FSoftObjectPath(It->GetAssetOwner()), It->GetId().Id);
 		}
 	}
 	FARFilter Filter;
@@ -226,6 +258,14 @@ FRPGIdClaimResult RPGIdClaimPrivate::ReadOwners(TMap<FSoftObjectPath, FName>& Ou
 	{
 		return Result(ERPGIdClaimResult::InspectionIncomplete, LOCTEXT("QueryFailed", "The ownership registry query could not be completed."));
 	}
+	FARFilter BlueprintFilter;
+	BlueprintFilter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
+	BlueprintFilter.bRecursiveClasses = true; BlueprintFilter.bIncludeOnlyOnDiskAssets = true;
+	TArray<FAssetData> Blueprints;
+	if (!Registry.GetAssets(BlueprintFilter, Blueprints, false))
+	{ return Result(ERPGIdClaimResult::InspectionIncomplete, LOCTEXT("BlueprintQuery", "Blueprint ownership discovery failed.")); }
+	for (const auto& Data : Blueprints)
+	{ FString Type; if (Data.GetTagValue(TEXT("RPGBlueprintType"), Type) && !Type.IsEmpty()) { Assets.Add(Data); } }
 	return MergeOwners(Assets, Loaded, OutOwners);
 }
 
@@ -292,6 +332,11 @@ FRPGIdClaimResult FRPGIdClaimEditor::Preview(const FRPGIdClaimRequest& Request)
 		return Result(ERPGIdClaimResult::StaleRequest, LOCTEXT("Stale", "The owner Id changed. Cancel and start a new draft."));
 	}
 	const FRPGIdClaimAdapter& Adapter = *RPGIdClaimPrivate::FindAdapter(Owner.GetClass());
+	FText SaveError;
+	if (Request.Candidate != Request.ExpectedId && !FRPGIdMigrationSave::CheckReady(SaveError))
+	{
+		return Result(ERPGIdClaimResult::NotEditable, SaveError);
+	}
 	if (Request.Candidate == Request.ExpectedId)
 	{
 		FRPGIdClaimResult Current = Adapter.PreviewOwner(Owner, Request.Candidate, false);
@@ -384,17 +429,23 @@ FRPGIdClaimResult FRPGIdClaimEditor::Execute(const FRPGIdClaimRequest& Request)
 	{
 		const bool bWasDirty = Owner.GetOutermost()->IsDirty();
 		FScopedTransaction Transaction(LOCTEXT("Transaction", "Claim RPG Id"));
+		if (Owner.UsesBlueprintAssets()) { Owner.SetFlags(RF_Transactional); }
 		Owner.Modify();
+		UObject* Source = Owner.GetAssetOwner();
+		if (Source != &Owner) { Source->Modify(); Owner.GetClass()->Modify(); }
 		Owner.Id = Request.Candidate;
+		Owner.SynchronizeAssetIdentity();
 		URPGAssetManager& Manager = URPGAssetManager::Get();
-		Manager.RefreshAssetData(&Owner);
+		Manager.RefreshAssetData(Owner.GetAssetOwner());
 		const bool bMappingValid = Request.Candidate.IsValid()
-			? Manager.GetPrimaryAssetPath(Owner.GetPrimaryAssetId()) == FSoftObjectPath(&Owner)
+			? Manager.GetPrimaryAssetPath(Owner.GetPrimaryAssetId()) ==
+				FSoftObjectPath(Owner.UsesBlueprintAssets() ? static_cast<UObject*>(Owner.GetClass()) : Owner.GetAssetOwner())
 			: Manager.GetPrimaryAssetPath(Request.ExpectedId.ToPrimaryAssetId()).IsNull();
 		if (!bMappingValid)
 		{
 			Owner.Id = Request.ExpectedId;
-			Manager.RefreshAssetData(&Owner);
+			Owner.SynchronizeAssetIdentity();
+			Manager.RefreshAssetData(Owner.GetAssetOwner());
 			Owner.GetOutermost()->SetDirtyFlag(bWasDirty);
 			Transaction.Cancel();
 			return Result(ERPGIdClaimResult::InspectionIncomplete,

@@ -5,6 +5,7 @@
 #include "Misc/AutomationTest.h"
 #include "RPGIdReferenceMigrationApply.h"
 #include "RPGIdReferenceMigrationWorkspace.h"
+#include "RPGIdMigrationSave.h"
 
 #include "Abilities/AbilityAsset.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -30,6 +31,42 @@
 
 namespace
 {
+	class FSaveJournalFixture
+	{
+	public:
+		FSaveJournalFixture()
+		{
+			Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("Automation/RPGIdMigrationSave")
+				/ FGuid::NewGuid().ToString(EGuidFormats::Digits));
+			IFileManager::Get().MakeDirectory(*Root, true);
+			Store = MakeShared<FRPGIdMigrationSaveStore>(Root / TEXT("Journals"));
+		}
+
+		~FSaveJournalFixture()
+		{
+			Store.Reset();
+			IFileManager::Get().DeleteDirectory(*Root, false, true);
+		}
+
+		TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace(const FString& Config = {})
+		{
+			return RPGIdReferenceMigrationPrivate::CreateProductionWorkspace(Config, Store,
+				[this, Config](const FRPGIdReferenceMigrationArtifact& Artifact, FString& Out)
+				{
+					if (Artifact.Kind == ERPGIdReferenceMigrationArtifactKind::ConfigFile)
+					{
+						Out = Config;
+						return true;
+					}
+					Out = Root / FString::Printf(TEXT("%u.fixture"), GetTypeHash(Artifact.Identifier));
+					return FFileHelper::SaveStringToFile(TEXT("Before fixture"), *Out);
+				});
+		}
+
+		FString Root;
+		TSharedPtr<FRPGIdMigrationSaveStore> Store;
+	};
+
 	FRPGIdReferenceMigrationPlan MakeReadyPlan()
 	{
 		FRPGIdReferenceMigrationPlan Plan;
@@ -189,6 +226,29 @@ bool FRPGIdReferenceMigrationStalePlanTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdDevelopmentRenameApplyTest,
+	"IronicRPG.RPGId.SaveMigration.ReferenceApply.DevelopmentRenameNeverStagesReleaseRedirect",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGIdDevelopmentRenameApplyTest::RunTest(const FString& Parameters)
+{
+	FRPGIdReferenceMigrationPlan Plan = MakeReadyPlan();
+	Plan.Mode = ERPGIdReferenceMigrationMode::DevelopmentRename;
+	FApplyWorkspace Workspace;
+	const FRPGIdReferenceMigrationApplyResult Result = FRPGIdReferenceMigrationApplier::ApplyPrepared(Plan, Plan, Workspace);
+	TestTrue(TEXT("Development rename applies the same authored transaction"), Result.IsSuccess());
+	TestEqual(TEXT("Development mode does not stage a release redirect"), Workspace.StageCount, 0);
+	TestFalse(TEXT("No runtime redirect is returned"), Result.Redirect.OldId.IsValid());
+	TestEqual(TEXT("References are updated"), Workspace.Value, Plan.NewId);
+	FRPGIdReferenceMigrationPlan Changed = Plan;
+	Changed.Mode = ERPGIdReferenceMigrationMode::ReleasedMigration;
+	FApplyWorkspace Stale;
+	TestEqual(TEXT("Mode changed since Preview cannot mutate"),
+		FRPGIdReferenceMigrationApplier::ApplyPrepared(Plan, Changed, Stale).Code, ERPGIdReferenceMigrationApplyCode::StalePlan);
+	TestEqual(TEXT("Stale mode never opens transaction"), Stale.BeginCount, 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdReferenceMigrationWriterRollbackTest,
 	"IronicRPG.RPGId.SaveMigration.ReferenceApply.WriterFailureRollsBackEverything",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -285,7 +345,8 @@ bool FRPGIdReferenceMigrationNativeWorkspaceTest::RunTest(const FString& Paramet
 	Plan.RequiredArtifacts = {Edit.Artifact,
 		{ERPGIdReferenceMigrationArtifactKind::Package, OwnerPackage->GetName()}};
 
-	TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace = RPGIdReferenceMigrationPrivate::CreateProductionWorkspace();
+	FSaveJournalFixture Journal;
+	TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace = Journal.Workspace();
 	const FRPGIdReferenceMigrationApplyResult Result = FRPGIdReferenceMigrationApplier::ApplyPrepared(Plan, Plan, *Workspace);
 	TestTrue(TEXT("Production native writer applies"), Result.IsSuccess());
 	TestEqual(TEXT("Owner receives the new Id"), Owner->GetId(), NewId);
@@ -387,7 +448,8 @@ bool FRPGIdReferenceMigrationBlueprintWorkspaceTest::RunTest(const FString& Para
 		{ERPGIdReferenceMigrationArtifactKind::Package, OwnerPackage->GetName()}
 	};
 
-	TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace = RPGIdReferenceMigrationPrivate::CreateProductionWorkspace();
+	FSaveJournalFixture Journal;
+	TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace = Journal.Workspace();
 	const FRPGIdReferenceMigrationApplyResult Result = FRPGIdReferenceMigrationApplier::ApplyPrepared(Plan, Plan, *Workspace);
 	TestTrue(TEXT("All Blueprint writer shapes apply"), Result.IsSuccess());
 	Hits.Reset();
@@ -426,8 +488,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdReferenceMigrationConfigWorkspaceTest,
 bool FRPGIdReferenceMigrationConfigWorkspaceTest::RunTest(const FString& Parameters)
 {
 	const FString Suffix = FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	const FString ConfigFilename = FPaths::ConvertRelativePathToFull(
-		FPaths::ProjectSavedDir() / (TEXT("RPGIdMigrationConfig-") + Suffix + TEXT(".ini")));
+	FSaveJournalFixture Journal;
+	const FString ConfigFilename = Journal.Root / TEXT("Config.ini");
 	const FRPGId OldId(TEXT("c9771"));
 	const FRPGId NewId(TEXT("c9772"));
 	const FString InitialConfig = TEXT(";METADATA=(Diff=true, UseCommands=true)\r\n\r\n"
@@ -472,7 +534,7 @@ bool FRPGIdReferenceMigrationConfigWorkspaceTest::RunTest(const FString& Paramet
 	};
 
 	TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> Workspace =
-		RPGIdReferenceMigrationPrivate::CreateProductionWorkspace(ConfigFilename);
+		Journal.Workspace(ConfigFilename);
 	const FRPGIdReferenceMigrationApplyResult Result = FRPGIdReferenceMigrationApplier::ApplyPrepared(Plan, Plan, *Workspace);
 	TestTrue(TEXT("Typed and legacy config writers apply"), Result.IsSuccess());
 	TestEqual(TEXT("Typed config default is replaced"), Settings->PlayableCharacters[0], NewId);

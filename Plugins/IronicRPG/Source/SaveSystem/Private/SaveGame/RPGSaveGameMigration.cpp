@@ -228,22 +228,24 @@ FRPGSaveGameMigrationResult FRPGSaveGameMigrator::Migrate(URPGSaveGame& SaveGame
 	}
 
 	TMap<FName, FInstancedStruct> MigratedModules = SaveGame.SaveModules;
+	TMap<FName, FInstancedStruct> MigratedExtensions = SaveGame.SaveExtensions;
 	FRPGSaveMigrationContext Context{ Chain };
-	for (TPair<FName, FInstancedStruct>& Pair : MigratedModules)
+	for (TMap<FName, FInstancedStruct>* Payloads : { &MigratedModules, &MigratedExtensions })
 	{
-		if (!Pair.Value.IsValid())
+		for (TPair<FName, FInstancedStruct>& Pair : *Payloads)
 		{
-			continue;
-		}
+			if (!Pair.Value.IsValid()) { continue; }
 
-		bool bModuleChanged = false;
-		if (!MigrateStruct(Pair.Value.GetMutableMemory(), *Pair.Value.GetScriptStruct(), Pair.Key.ToString(), Context, bModuleChanged))
-		{
-			return { ERPGSaveGameMigrationResult::ContainerKeyCollision, 0, Context.Diagnostic };
+			bool bPayloadChanged = false;
+			if (!MigrateStruct(Pair.Value.GetMutableMemory(), *Pair.Value.GetScriptStruct(), Pair.Key.ToString(), Context, bPayloadChanged))
+			{
+				return { ERPGSaveGameMigrationResult::ContainerKeyCollision, 0, Context.Diagnostic };
+			}
 		}
 	}
 
 	SaveGame.SaveModules = MoveTemp(MigratedModules);
+	SaveGame.SaveExtensions = MoveTemp(MigratedExtensions);
 	SaveGame.SaveDataVersion = TargetVersion;
 	return { ERPGSaveGameMigrationResult::Success, Context.MigratedIdCount, FString() };
 }

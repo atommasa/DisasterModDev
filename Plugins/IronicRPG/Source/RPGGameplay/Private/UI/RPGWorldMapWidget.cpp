@@ -123,9 +123,14 @@ FReply URPGWorldMapWidget::NativeOnMouseWheel(const FGeometry& InGeometry, const
         return Super::NativeOnMouseWheel(InGeometry, InMouseEvent);
     }
 
+    HandleMouseWheelWhileHidden(WheelDelta);
+    return FReply::Handled();
+}
+
+void URPGWorldMapWidget::HandleMouseWheelWhileHidden(float WheelDelta)
+{
     ClearMarkerCandidates();
     ApplyViewZoomInput(WheelDelta);
-    return FReply::Handled();
 }
 
 void URPGWorldMapWidget::NativeOnMouseCaptureLost(const FCaptureLostEvent& CaptureLostEvent)
@@ -656,6 +661,11 @@ bool URPGWorldMapWidget::BuildMarkerView(
     OutView.LayerRelation = ResolveLayerRelation(MarkerSheet.LayerId);
     OutView.bSelected = bSelected;
     OutView.bPlayerTracked = TrackingSubsystem && TrackingSubsystem->IsMarkerTracked(Marker.Point.Data.PointId);
+    OutView.bUsePointRotation = Marker.Point.Data.bUseOwnerRotation
+        && !Marker.Point.Data.WorldTransform.ContainsNaN()
+        && FRPGMapViewportTransform::TryGetNorthUpAngle(
+            Marker.Point.Data.WorldTransform.Rotator().Yaw,
+            OutView.MarkerRotationDegrees);
     return true;
 }
 

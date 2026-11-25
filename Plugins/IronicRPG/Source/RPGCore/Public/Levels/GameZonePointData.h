@@ -81,6 +81,9 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame)
     FRPGId ReferenceAssetId;
 
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, SaveGame)
+    bool bUseOwnerRotation = false;
+
 	UPROPERTY(VisibleDefaultsOnly, BlueprintReadWrite, SaveGame)
 	FTransform WorldTransform;
 

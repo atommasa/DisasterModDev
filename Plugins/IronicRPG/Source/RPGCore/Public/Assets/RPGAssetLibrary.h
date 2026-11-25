@@ -168,6 +168,18 @@ public: // C++ Functions
 	}
 
 public: // BlueprintCallable Functions
+	// Returns whether the RPG ID has a valid, non-None name.
+	UFUNCTION(BlueprintPure, Category="RPGId", meta=(DisplayName="Is Valid RPG Id"))
+	static bool IsValidRPGId(FRPGId Id);
+
+	// Returns the name stored in the RPG ID.
+	UFUNCTION(BlueprintPure, Category="RPGId", meta=(DisplayName="To Name (RPG Id)", CompactNodeTitle="->", BlueprintAutocast))
+	static FName Conv_RPGIdToName(FRPGId Id);
+
+	// Returns the string representation of the RPG ID.
+	UFUNCTION(BlueprintPure, Category="RPGId", meta=(DisplayName="To String (RPG Id)", CompactNodeTitle="->", BlueprintAutocast))
+	static FString Conv_RPGIdToString(FRPGId Id);
+
 	/*
 	 * @brief Retrieves an asset by its ID.
 	 * 

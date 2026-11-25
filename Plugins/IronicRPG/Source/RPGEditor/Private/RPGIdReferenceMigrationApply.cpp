@@ -44,6 +44,7 @@ namespace
 	bool PlansEqual(const FRPGIdReferenceMigrationPlan& A, const FRPGIdReferenceMigrationPlan& B)
 	{
 		return A.OldId == B.OldId && A.NewId == B.NewId && A.ExpectedOwner == B.ExpectedOwner
+			&& A.Mode == B.Mode
 			&& A.ReferenceIndexGeneration == B.ReferenceIndexGeneration
 			&& ArraysEqual(A.Edits, B.Edits, EditsEqual)
 			&& ArraysEqual(A.RequiredArtifacts, B.RequiredArtifacts, ArtifactsEqual)
@@ -122,7 +123,7 @@ FRPGIdReferenceMigrationApplyResult FRPGIdReferenceMigrationApplier::ApplyPrepar
 		return RollbackFailure(Workspace, ERPGIdReferenceMigrationApplyCode::ReverseAuditFailed, Error);
 	}
 	const FRPGIdRedirect Redirect(FreshPlan.OldId, FreshPlan.NewId);
-	if (!Workspace.StageRedirect(Redirect, Error))
+	if (FreshPlan.Mode == ERPGIdReferenceMigrationMode::ReleasedMigration && !Workspace.StageRedirect(Redirect, Error))
 	{
 		return RollbackFailure(Workspace, ERPGIdReferenceMigrationApplyCode::HandoffFailed, Error);
 	}
@@ -133,9 +134,14 @@ FRPGIdReferenceMigrationApplyResult FRPGIdReferenceMigrationApplier::ApplyPrepar
 
 	FRPGIdReferenceMigrationApplyResult Result;
 	Result.Code = ERPGIdReferenceMigrationApplyCode::Success;
-	Result.Message = LOCTEXT("Success",
-		"References and owner were migrated atomically. Packages remain dirty; save them explicitly, then seal the redirect.");
-	Result.Redirect = Redirect;
+	Result.Mode = FreshPlan.Mode;
+	Result.Message = FreshPlan.Mode == ERPGIdReferenceMigrationMode::ReleasedMigration
+		? LOCTEXT("Success", "References and owner were migrated atomically. Save all migrated packages, then seal the redirect.")
+		: LOCTEXT("DevelopmentSuccess", "References and owner were renamed atomically. Save all migrated packages to finish Development Rename.");
+	if (FreshPlan.Mode == ERPGIdReferenceMigrationMode::ReleasedMigration)
+	{
+		Result.Redirect = Redirect;
+	}
 	Result.ModifiedArtifacts = FreshPlan.RequiredArtifacts;
 	return Result;
 }

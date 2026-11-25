@@ -5,6 +5,12 @@
 #include "CoreMinimal.h"
 #include "RPGIdReferenceAudit.h"
 
+enum class ERPGIdReferenceMigrationMode : uint8
+{
+	ReleasedMigration,
+	DevelopmentRename
+};
+
 enum class ERPGIdReferenceMigrationWriter : uint8
 {
 	NativeObjectProperty,
@@ -60,6 +66,8 @@ enum class ERPGIdReferenceMigrationIssueCode : uint8
 	WorkspaceInspectionFailed,
 	ReleaseHistoryInvalid,
 	OldIdNotCurrentRelease,
+	OldIdReserved,
+	UnsupportedOwner,
 	NewIdReserved,
 	OldOwnerMismatch,
 	NewIdClaimed,
@@ -92,6 +100,7 @@ struct FRPGIdReferenceMigrationReleaseState
 
 struct FRPGIdReferenceMigrationPlan
 {
+	ERPGIdReferenceMigrationMode Mode = ERPGIdReferenceMigrationMode::ReleasedMigration;
 	FRPGId OldId;
 	FRPGId NewId;
 	FSoftObjectPath ExpectedOwner;

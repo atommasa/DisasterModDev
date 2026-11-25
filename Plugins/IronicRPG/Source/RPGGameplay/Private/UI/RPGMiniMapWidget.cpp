@@ -15,6 +15,7 @@
 #include "UI/RPGMapPresentationModel.h"
 #include "UI/RPGMiniMapProjection.h"
 #include "UI/RPGMiniMapMarkerRenderer.h"
+#include "UI/RPGMapViewportTransform.h"
 #include "UI/MapTrackingSubsystem.h"
 
 namespace
@@ -303,17 +304,17 @@ void URPGMiniMapWidget::UpdateFollowState(bool bForceSheetQuery)
     {
         Next.CenterWorldLocation = Pawn->GetActorLocation();
         Next.bHasFollowTarget = true;
-        Next.bHasPawnDirection = FRPGMiniMapProjection::TryGetNorthUpAngle(Pawn->GetActorRotation().Yaw, Next.PawnAngle);
+        Next.bHasPawnDirection = FRPGMapViewportTransform::TryGetNorthUpAngle(Pawn->GetActorRotation().Yaw, Next.PawnAngle);
         if (APlayerController* Controller = GetOwningPlayer())
         {
             if (IsValid(Controller->PlayerCameraManager))
             {
-                Next.bHasCameraDirection = FRPGMiniMapProjection::TryGetNorthUpAngle(
+                Next.bHasCameraDirection = FRPGMapViewportTransform::TryGetNorthUpAngle(
                     Controller->PlayerCameraManager->GetCameraRotation().Yaw, Next.CameraAngle);
             }
             if (!Next.bHasCameraDirection)
             {
-                Next.bHasCameraDirection = FRPGMiniMapProjection::TryGetNorthUpAngle(Controller->GetControlRotation().Yaw, Next.CameraAngle);
+                Next.bHasCameraDirection = FRPGMapViewportTransform::TryGetNorthUpAngle(Controller->GetControlRotation().Yaw, Next.CameraAngle);
             }
         }
     }

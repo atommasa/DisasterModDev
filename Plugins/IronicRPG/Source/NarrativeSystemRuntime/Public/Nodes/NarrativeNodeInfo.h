@@ -36,13 +36,24 @@ public:
 	UPROPERTY()
 	FName CallableBindingName;
 	
+#if WITH_EDITORONLY_DATA
+	// Editor preview only. Disabled nodes skip their behavior and follow output zero.
+	UPROPERTY(EditAnywhere, Category="Editor Preview", meta=(DisplayName="Enabled", DisplayPriority="0"))
+	bool bEnabledInEditor = true;
+#endif
+
 public: // Node Execution
-	virtual bool ExecuteNode() { return true; }
-	virtual bool StopNode() { return true; }
+	virtual UWorld* GetWorld() const override;
+
+	UFUNCTION(BlueprintPure, Category="Narrative")
+	class UDialogue* GetDialogue() const;
+
 
 #if WITH_EDITOR
-protected:
+public:
 	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedChainEvent) override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditUndo() override;
 
 public:
 	FOnNodeInfoPropertyChanged OnNodeInfoPropertyChanged;

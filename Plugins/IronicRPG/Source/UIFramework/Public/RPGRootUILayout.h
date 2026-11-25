@@ -39,6 +39,9 @@ public:
     UPanelWidget* GetHUDLayer() const { return HUDLayer; }
 
 protected:
+    virtual TSharedRef<SWidget> RebuildWidget() override;
+
+protected:
     // The corresponding Root Layout Blueprint must contain widgets with these
     // names, mark them Is Variable, and use UUIWidgetStack for the stacks.
     UPROPERTY(meta = (BindWidget))
@@ -58,4 +61,9 @@ private:
 
     bool AttachGameplayHUD(UUserWidget* Widget);
     bool DetachGameplayHUD(UUserWidget* Widget);
+    void SetMouseInputBlocked(bool bBlocked);
+
+private:
+    TWeakPtr<SWidget> MouseInputShield;
+    bool bMouseInputBlocked = false;
 };

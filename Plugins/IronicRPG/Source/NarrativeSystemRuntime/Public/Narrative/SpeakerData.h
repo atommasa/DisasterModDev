@@ -37,6 +37,11 @@ public:
 	FSpeakerData(FRPGId InSpeakerId)
 		: SpeakerId(InSpeakerId) {};
 
+public:
+	// Stable identity for scene bindings; display names and array order may change.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Speaker")
+	FGuid SpeakerGuid;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Speaker")
 	ESpeakerSource SpeakerSource = ESpeakerSource::CharacterId;
 

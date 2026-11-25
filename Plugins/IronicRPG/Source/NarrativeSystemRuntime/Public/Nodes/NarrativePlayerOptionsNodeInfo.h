@@ -3,10 +3,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "GameplayTagContainer.h"
 #include "UObject/NoExportTypes.h"
 #include "Nodes/DialogueVariableParsable.h"
 #include "NarrativeNodeInfo.h"
 #include "Narrative/DialogueDataTypes.h"
+#include "Narrative/DialogueCameraTypes.h"
 #include "NarrativePlayerOptionsNodeInfo.generated.h"
 
 /**
@@ -18,17 +20,26 @@ class NARRATIVESYSTEMRUNTIME_API UNarrativePlayerOptionsNodeInfo : public UNarra
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UNarrativePlayerOptionsNodeInfo() { CameraShot.Mode = EDialogueCameraMode::KeepCurrent; }
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Camera")
+	FDialogueCameraShot CameraShot;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="UI")
+	FGameplayTag PresentationTag;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Options")
 	TArray<FOptionLine> Options;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Options|Display")
 	EOptionSelectedDisplayPolicy SelectedDisplayPolicy = EOptionSelectedDisplayPolicy::ShowAsSelected;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Options|Display")
 	EOptionDisabledDisplayPolicy DisabledDisplayPolicy = EOptionDisabledDisplayPolicy::ShowDisabled;
 
 public:
-	UFUNCTION(BlueprintImplementableEvent)
+	UFUNCTION(BlueprintImplementableEvent, Category="Options")
 	bool IsOptionSelectable(const UNarrativePlayerOptionsNodeInfo* NodeInfo, int32 OptionIndex) const;
 
 public: // IDialogueVariableParsable interface

@@ -6,6 +6,7 @@
 #include "Subsystems/RPGGameInstanceSubsystem.h"
 #include "Containers/Ticker.h"
 #include "Controllers/RPGPlayerController.h"
+#include "UI/LoadingPresentationProvider.h"
 #include "LoadingScreenSubsystem.generated.h"
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLoadingScreenStop);
@@ -14,9 +15,15 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnLoadingScreenStop);
  * A subsystem to manage loading screens within the game instance.
  */
 UCLASS(Blueprintable)
-class LOADINGSCREEN_API ULoadingScreenSubsystem : public URPGGameInstanceSubsystem
+class LOADINGSCREEN_API ULoadingScreenSubsystem : public URPGGameInstanceSubsystem, public ILoadingPresentationProvider
 {
 	GENERATED_BODY()
+
+public:
+	virtual void Deinitialize() override;
+	virtual FSimpleDelegate RetainLoadingPresentation(UObject* Owner) override;
+	// True while the loading cover is attached, including preparation of the next presentation.
+	bool IsPresentationVisible() const { return LoadingScreenViewportContent.IsValid(); }
 
 public:
 	// The widget class to use for the loading screen.
@@ -65,8 +72,22 @@ protected:
 	void ClearMinimumDisplayTicker();
 
 private:
+	void ReleaseLoadingPresentation(FGuid RetainId);
+	void RefreshRetainedPresentation();
+	void RemovePresentation();
+	void UpdatePresentationInput();
+	bool TickPresentationRetains(float DeltaSeconds);
+
+private:
+	TMap<FGuid, TWeakObjectPtr<UObject>> PresentationRetains;
+	FTSTicker::FDelegateHandle PresentationRetainTicker;
+	TWeakObjectPtr<class UUIControlComponent> PresentationUI;
+	uint64 PresentationGeneration = 0;
+	int32 StopNotificationDepth = 0;
+	bool bShuttingDown = false;
+
 	TSharedPtr<SWidget> LoadingScreenViewportContent;
 
-	ERPGControlMode SavedControlMode;
+	ERPGControlMode SavedControlMode = ERPGControlMode::Gameplay;
 
 };

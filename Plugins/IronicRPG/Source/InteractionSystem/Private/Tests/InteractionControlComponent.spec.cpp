@@ -254,6 +254,60 @@ bool FInteractionHoldActivationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInteractionConditionGateTest, "IronicRPG.Interaction.Conditions.FocusAndFinalDispatch",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInteractionConditionGateTest::RunTest(const FString&)
+{
+	UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
+	UInteractionControlComponent* Control = SpawnInteractionControl(*World);
+	auto* Receiver = NewObject<UInteractionTestReceiver>();
+	AActor* Interactor = SpawnInteractor(*World);
+	auto* Shape = CastChecked<UBoxComponent>(Interactor->GetRootComponent());
+	const FInteractionTestTarget Target = SpawnTarget(*World, FVector(100.0f, 0.0f, 0.0f));
+	Target.Interactable->OnInteractionRequested.AddDynamic(Receiver, &UInteractionTestReceiver::HandleRequested);
+	Control->OnInteractionViewChanged.AddDynamic(Receiver, &UInteractionTestReceiver::HandleViewChanged);
+	Control->OnInteractionCompleted.AddDynamic(Receiver, &UInteractionTestReceiver::HandleCompleted);
+	auto& Definition = Target.Interactable->Interaction;
+	FWorldConditionRPGPredicate Row;
+	Row.Condition = NewObject<UInteractionTestCondition>(Target.Interactable);
+	Definition.Conditions.Conditions.AddCondition(FWorldConditionEditable(0, EWorldConditionOperator::Copy, FConstStructView::Make(Row)));
+
+	Control->NotifyInteractionOverlap(Target.Interactable, Target.Detection, Interactor, Shape, true);
+	TestFalse(TEXT("Failed query hides a hidden interaction"), Control->GetInteractionView().bHasFocusedInteraction);
+	Definition.UnavailablePresentation = EInteractionUnavailablePresentation::Disabled;
+	Definition.ConditionsUnavailableText = FText::FromString(TEXT("West gate is locked"));
+	Control->NotifyInteractableChanged(Target.Interactable);
+	TestTrue(TEXT("Disabled presentation retains focus"), Control->GetInteractionView().bHasFocusedInteraction);
+	TestFalse(TEXT("Failed query disables focus"), Control->GetInteractionView().FocusedInteraction.bEnabled);
+	TestEqual(TEXT("HUD shows authored reason"), Control->GetInteractionView().FocusedInteraction.UnavailableReasonText.ToString(),
+		FString(TEXT("West gate is locked")));
+	TestFalse(TEXT("Press rejects a failed query"), Control->BeginFocusedInteraction());
+
+	for (const auto Mode : { EInteractionActivationMode::Press, EInteractionActivationMode::Hold })
+	{
+		Definition.ActivationPolicy.Mode = Mode;
+		Definition.ActivationPolicy.HoldDuration = 0.5f;
+		Interactor->Tags.AddUnique(TEXT("InteractionConditionAllowed"));
+		Control->TickComponent(0.15f, LEVELTICK_All, nullptr);
+		TestTrue(TEXT("Focus becomes available after the next periodic refresh"), Control->GetInteractionView().FocusedInteraction.bEnabled);
+		Receiver->RemoveConditionTagWhenPending = Interactor;
+		TestTrue(TEXT("Eligible input begins"), Control->BeginFocusedInteraction());
+		if (Mode == EInteractionActivationMode::Hold) { Control->TickComponent(0.5f, LEVELTICK_All, nullptr); }
+		TestEqual(TEXT("Final evaluation rejects changed state before any action event"), Receiver->RequestCount, 0);
+		TestEqual(TEXT("Late failure is reported"), Receiver->LastResult.Code, EInteractionResultCode::Failed);
+		TestFalse(TEXT("Late failure leaves no active request"), Control->GetInteractionView().ActiveRequestId.IsValid());
+	}
+	TestEqual(TEXT("Each late failure completes exactly once"), Receiver->CompletionCount, 2);
+
+	Receiver->RemoveConditionTagWhenPending.Reset();
+	Interactor->Tags.AddUnique(TEXT("InteractionConditionAllowed"));
+	TestTrue(TEXT("Reacquired eligibility allows hold"), Control->BeginFocusedInteraction());
+	Control->TickComponent(0.5f, LEVELTICK_All, nullptr);
+	TestEqual(TEXT("Satisfied query dispatches the existing action"), Receiver->RequestCount, 1);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FInteractionTimeoutTest,
 	"IronicRPG.Interaction.Execution.TimeoutCompletesRequest",
@@ -328,9 +382,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 bool FInteractionDefinitionValidationTest::RunTest(const FString& Parameters)
 {
 	UInteractableComponent* Interactable = NewObject<UInteractableComponent>();
+	Interactable->Interaction.ItemRequirement.ItemId = FRPGId(FName(TEXT("i9001")));
+	const auto* Provider = Cast<IItemInteractionRequirementProvider>(Interactable);
+	if (TestNotNull(TEXT("The existing interactable supplies an item requirement"), Provider) &&
+		TestNotNull(TEXT("The configured pair is exposed"), Provider->GetItemInteractionRequirement()))
+	{
+		TestEqual(TEXT("Provider reads the authored item"), Provider->GetItemInteractionRequirement()->ItemId,
+			Interactable->Interaction.ItemRequirement.ItemId);
+	}
 	FDataValidationContext Context;
 	TestEqual(TEXT("An incomplete interaction definition fails validation"), Interactable->IsDataValid(Context), EDataValidationResult::Invalid);
-	TestTrue(TEXT("Validation reports the missing action and primitive"), Context.GetNumErrors() >= 2u);
+	TestTrue(TEXT("Validation also rejects the incomplete item requirement"), Context.GetNumErrors() >= 3u);
 	return true;
 }
 

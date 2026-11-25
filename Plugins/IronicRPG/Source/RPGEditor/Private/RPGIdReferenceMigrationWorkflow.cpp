@@ -24,7 +24,8 @@ namespace
 	{
 		return Plan.Issues.ContainsByPredicate([](const FRPGIdReferenceMigrationIssue& Issue)
 		{
-			return Issue.Code == ERPGIdReferenceMigrationIssueCode::OldIdNotCurrentRelease;
+			return Issue.Code == ERPGIdReferenceMigrationIssueCode::OldIdNotCurrentRelease
+				|| Issue.Code == ERPGIdReferenceMigrationIssueCode::UnsupportedOwner;
 		});
 	}
 
@@ -42,7 +43,12 @@ namespace
 		{
 			Context += FString::Printf(TEXT("... and %d more certified edit(s).\n"), Plan.Edits.Num() - DisplayLimit);
 		}
-		Context += TEXT("Apply changes the owner and every listed reference in one Undo transaction; it does not save or seal artifacts.");
+		Context += TEXT("Apply changes the owner and every listed reference in one Undo transaction; it does not save or seal packages.\n");
+		Context += Plan.Mode == ERPGIdReferenceMigrationMode::DevelopmentRename
+			? TEXT("Development Rename creates no Release redirect and does not migrate existing player saves. ")
+			: TEXT("Release Migration stages a redirect for the next Release Seal. ");
+		Context += TEXT("Project config references are written during Apply and share the same Undo transaction. ")
+			TEXT("Finish with Save All Migration Packages.");
 		return FText::FromString(Context);
 	}
 
@@ -64,6 +70,24 @@ namespace
 		}
 		return FText::FromString(Context.TrimEnd());
 	}
+}
+
+FText FRPGIdReferenceMigrationWorkflowResult::ApplyLabel() const
+{
+	return Plan.Mode == ERPGIdReferenceMigrationMode::DevelopmentRename
+		? LOCTEXT("ApplyRename", "Apply Rename") : LOCTEXT("ApplyMigration", "Apply Migration");
+}
+
+FText FRPGIdReferenceMigrationWorkflowResult::ConfirmationText() const
+{
+	const FText Scope = Plan.Mode == ERPGIdReferenceMigrationMode::DevelopmentRename
+		? LOCTEXT("DevelopmentWarning", "This development rename does not migrate existing player saves or create a Release redirect.")
+		: LOCTEXT("ReleaseWarning", "This migration stages a redirect for the next Release Seal.");
+	return FText::Format(LOCTEXT("ConfirmRename",
+		"Change {0} to {1} and update {2} certified reference(s) across {3} artifact(s) in one Undo transaction?\n"
+		"Packages remain unsaved. Project config references are written during Apply and can be undone.\n{4}\n"
+		"Use Save All Migration Packages after Apply to finish saving."), FText::FromName(Plan.OldId.Id),
+		FText::FromName(Plan.NewId.Id), FText::AsNumber(Plan.Edits.Num()), FText::AsNumber(Plan.RequiredArtifacts.Num()), Scope);
 }
 
 FRPGIdReferenceMigrationWorkflow::FRPGIdReferenceMigrationWorkflow()
@@ -115,6 +139,11 @@ FRPGIdReferenceMigrationWorkflowResult FRPGIdReferenceMigrationWorkflow::Apply(
 		: ERPGIdReferenceMigrationWorkflowCode::Failed;
 	Result.Message = Applied.Message;
 	Result.Redirect = Applied.Redirect;
+	if (Applied.IsSuccess())
+	{
+		Result.Context = LOCTEXT("SaveRequired",
+			"Pending Save: open RPGId Manager and save all affected packages. Until they converge, further Id changes and Release Seal are blocked.");
+	}
 	return Result;
 }
 

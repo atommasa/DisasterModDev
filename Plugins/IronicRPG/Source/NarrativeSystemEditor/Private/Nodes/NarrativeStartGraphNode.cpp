@@ -3,6 +3,13 @@
 
 #include "Nodes/NarrativeStartGraphNode.h"
 
+void UNarrativeStartGraphNode::PostLoad()
+{
+	Super::PostLoad();
+	if (!GetNarrativeNodeInfo()) { SetNodeInfoObject(NewObject<UNarrativeNodeInfo>(this)); }
+	GetNarrativeNodeInfo()->bEnabledInEditor = true;
+}
+
 TSharedPtr<SGraphNode> UNarrativeStartGraphNode::CreateVisualWidget()
 {
 	return SNew(SNarrativeStartGraphNode, this);
@@ -10,6 +17,8 @@ TSharedPtr<SGraphNode> UNarrativeStartGraphNode::CreateVisualWidget()
 
 void UNarrativeStartGraphNode::AllocateDefaultPins()
 {
+	if (!GetNarrativeNodeInfo()) { SetNodeInfoObject(NewObject<UNarrativeNodeInfo>(this)); }
+	GetNarrativeNodeInfo()->bEnabledInEditor = true;
 	CreateRPGGraphPin(EGPD_Output, TEXT(""));
 }
 

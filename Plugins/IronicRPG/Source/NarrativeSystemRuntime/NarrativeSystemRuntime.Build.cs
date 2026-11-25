@@ -26,6 +26,11 @@ public class NarrativeSystemRuntime : ModuleRules
 			new string[]
 			{
 				"Core",
+                "RPGCore",
+				"SaveSystem",
+				"UIFramework",
+				"MovieScene",
+				"InputCore",
 				// ... add other public dependencies that you statically link with here ...
 			}
 			);
@@ -40,11 +45,13 @@ public class NarrativeSystemRuntime : ModuleRules
 				"SlateCore",
 				"UMG",
                 "StructUtils",
-                "RPGCore",
+                "EnhancedInput",
+                "CharacterSystem",
+                "AIModule",
+                "NavigationSystem",
 				"GameplayTags",
                 "GameplayCameras",
                 "LevelSequence",
-                "MovieScene",
                 "MovieSceneTracks",
 				// ... add private dependencies that you statically link with here ...	
 			}

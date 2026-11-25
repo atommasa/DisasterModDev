@@ -4,6 +4,10 @@
 
 #include "RPGIdClaimSnapshot.h"
 #include "RPGReleaseSealService.h"
+#include "RPGIdMigrationSave.h"
+#include "RPGIdPendingReservationCoordinator.h"
+#include "RPGIdClaimAdapter.h"
+#include "Levels/GameZoneAsset.h"
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -129,6 +133,19 @@ namespace
 
 FRPGIdReferenceMigrationPlan FRPGIdReferenceMigrationPlanner::Build(const FRPGIdReferenceMigrationRequest& Request)
 {
+	UObject* RequestedOwner = Request.ExpectedOwner.ResolveObject();
+	const FRPGIdClaimRequest ClaimRequest{{RequestedOwner}, Request.OldId, Request.NewId};
+	const FRPGIdClaimResult Preflight = RPGIdClaimPrivate::PreflightReferenceRename(ClaimRequest);
+	if (!Preflight.CanApply())
+	{
+		FRPGIdReferenceMigrationPlan Blocked;
+		Blocked.OldId = Request.OldId;
+		Blocked.NewId = Request.NewId;
+		Blocked.ExpectedOwner = Request.ExpectedOwner;
+		Blocked.Issues.Add({ERPGIdReferenceMigrationIssueCode::WorkspaceInspectionFailed, Preflight.Message.ToString(), {}, {}});
+		Blocked.Summary = Preflight.Message;
+		return Blocked;
+	}
 	TMap<FSoftObjectPath, FName> Owners;
 	const FRPGIdClaimResult Ownership = RPGIdClaimPrivate::ReadOwners(Owners);
 	if (!Ownership.CanApply())
@@ -158,7 +175,22 @@ FRPGIdReferenceMigrationPlan FRPGIdReferenceMigrationPlanner::Build(const FRPGId
 	FRPGIdReferenceMigrationReleaseState ReleaseState;
 	ReleaseState.CurrentIds = History.CurrentIds;
 	ReleaseState.ReservedIds = History.ReservedIds;
-	return BuildFromEvidence(Request, Owners, ReleaseState, Audit, InspectWorkspaceArtifact);
+	FRPGIdReferenceMigrationPlan Plan = BuildFromEvidence(Request, Owners, ReleaseState, Audit, InspectWorkspaceArtifact);
+	const FRPGIdClaimResult FinalPreflight = RPGIdClaimPrivate::PreflightReferenceRename(ClaimRequest);
+	if (!FinalPreflight.CanApply())
+	{
+		AddIssue(Plan, ERPGIdReferenceMigrationIssueCode::WorkspaceInspectionFailed, FinalPreflight.Message.ToString());
+		Plan.Summary = FinalPreflight.Message;
+	}
+	const URPGPrimaryAsset* Owner = Cast<URPGPrimaryAsset>(Request.ExpectedOwner.ResolveObject());
+	if (Plan.Mode == ERPGIdReferenceMigrationMode::DevelopmentRename
+		&& (!Owner || !RPGIdClaimPrivate::FindAdapter(Owner->GetClass()) || Owner->IsA<UGameZoneAsset>()))
+	{
+		AddIssue(Plan, ERPGIdReferenceMigrationIssueCode::UnsupportedOwner,
+			TEXT("Development Rename requires a registered ordinary owner; GameZone requires its binding coordinator."));
+		Plan.Summary = LOCTEXT("UnsupportedDevelopmentOwner", "This owner is not supported by Development Rename.");
+	}
+	return Plan;
 }
 
 FRPGIdReferenceMigrationPlan FRPGIdReferenceMigrationPlanner::BuildFromEvidence(const FRPGIdReferenceMigrationRequest& Request,
@@ -178,10 +210,12 @@ FRPGIdReferenceMigrationPlan FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
 		AddIssue(Plan, ERPGIdReferenceMigrationIssueCode::InvalidRedirect,
 			TEXT("Old and new Ids must be distinct, valid, same-type values with one expected owner."));
 	}
-	if (!ReleaseState.CurrentIds.Contains(Request.OldId.Id))
+	Plan.Mode = ReleaseState.CurrentIds.Contains(Request.OldId.Id)
+		? ERPGIdReferenceMigrationMode::ReleasedMigration : ERPGIdReferenceMigrationMode::DevelopmentRename;
+	if (Plan.Mode == ERPGIdReferenceMigrationMode::DevelopmentRename && ReleaseState.ReservedIds.Contains(Request.OldId.Id))
 	{
-		AddIssue(Plan, ERPGIdReferenceMigrationIssueCode::OldIdNotCurrentRelease,
-			TEXT("The old Id is not a Claim in the canonical current Release."));
+		AddIssue(Plan, ERPGIdReferenceMigrationIssueCode::OldIdReserved,
+			TEXT("The old Id is reserved by prepared or historical Release data and cannot use Development Rename."));
 	}
 	if (ReleaseState.ReservedIds.Contains(Request.NewId.Id))
 	{

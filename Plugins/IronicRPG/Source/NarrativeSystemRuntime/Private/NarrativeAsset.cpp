@@ -13,6 +13,7 @@ void UNarrativeBlueprintBase::PreSave(FObjectPreSaveContext SaveContext)
 	{
 		_OnPreSaveListener();
 	}
+	Super::PreSave(SaveContext);
 }
 
 void UNarrativeBlueprintBase::GetTypeActions(FBlueprintActionDatabaseRegistrar& ActionRegistrar) const

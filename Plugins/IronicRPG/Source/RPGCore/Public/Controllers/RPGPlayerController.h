@@ -4,7 +4,10 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Targeting/CombatTargetingTypes.h"
 #include "RPGPlayerController.generated.h"
+
+class UCombatTargetingProfile;
 
 DECLARE_LOG_CATEGORY_EXTERN(LogPC, Log, All);
 
@@ -37,6 +40,21 @@ public:
 	ARPGPlayerController(const FObjectInitializer& ObjectInitializer);
 
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	// Captures current attention; the ability supplies the only eligibility profile.
+	bool BuildPlayerTargetingContext(FCombatTargetingContext& Context);
+	void RecordSoftTargetSelection(const UCombatTargetingProfile* Profile, AActor* Candidate);
+
+	UFUNCTION(BlueprintPure, Category="Combat|Targeting")
+	AActor* GetSoftTargetCandidate() const;
+
+	UFUNCTION(BlueprintPure, Category="Combat|Targeting")
+	FVector GetTargetingMoveDirection() const;
+
+	virtual void FlushPressedKeys() override;
+	virtual bool InputKey(const FInputKeyEventArgs& Params) override;
+
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 public:
@@ -52,8 +70,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RPG|Controller")
 	ERPGControlMode GetControlMode() const { return CurrentControlMode; }
 
+	// Every explicit request advances this revision, including requests for the same mode.
+	uint64 GetControlModeRevision() const { return ControlModeRevision; }
+
 	UFUNCTION(BlueprintCallable, Category = "RPG|Controller")
 	void SetControlMode(ERPGControlMode NewControlMode);
+	void SetUIControlModePreservingPressedKeys();
 
 public:
 	// Called when the controlled character chenges, provides a delegate for other components to listen to
@@ -64,6 +86,29 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "RPG|Controller")
 	FOnControlModeChanged OnControlModeChanged;
 
+public:
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Combat|Targeting")
+	bool bEnablePlayerSoftTargeting = true;
+	// Inline settings for player attention and movement-intent selection.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Combat|Targeting")
+	FPlayerSoftTargetingSettings SoftTargetingSettings;
+private:
+	bool CaptureTargetingView(FCombatTargetView& View) const;
+	void ResetSoftTargeting();
+	void SetControlModeInternal(ERPGControlMode NewControlMode, bool bFlushEnginePressedKeys);
+	void ClearInputState(bool bFlushEnginePressedKeys);
+
+	UFUNCTION()
+	void ResumeHeldMovement();
+
+private:
+	TWeakObjectPtr<AActor> SoftTargetCandidate;
+	TWeakObjectPtr<const UCombatTargetingProfile> SoftTargetingProfile;
+	TWeakObjectPtr<APawn> SoftTargetingPawn;
+	double NextSoftTargetUpdate = 0.0;
+	uint64 MoveIntentSuppressedFrame = MAX_uint64;
+	uint64 ControlModeRevision = 0;
+	TArray<FKey> PendingHeldMovementKeys;
 protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, DisplayName = "Default Control Mode")
 	ERPGControlMode CurrentControlMode;

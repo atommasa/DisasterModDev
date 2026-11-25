@@ -40,7 +40,7 @@ TSet<FRPGId> UGameZoneAsset::GetStaticPointMarkerTypes() const
 
 namespace
 {
-    constexpr int32 CurrentMapDataSchemaVersion = 2;
+    constexpr int32 CurrentMapDataSchemaVersion = 3;
 
     class FScopedGameZoneAuditWorldInitialization
     {
@@ -175,6 +175,7 @@ namespace
         AppendText(Record, Point.DisplayName);
         AppendText(Record, Point.Description);
         AppendToken(Record, Point.ReferenceAssetId.ToString());
+        AppendValue(Record, Point.bUseOwnerRotation);
         AppendTransform(Record, Point.WorldTransform);
         return Record;
     }

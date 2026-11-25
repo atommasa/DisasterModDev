@@ -6,6 +6,12 @@
 #include "DialogueDataTypes.generated.h"
 
 UENUM(BlueprintType)
+enum class EDialogueInteractionMode : uint8 { Focused, FreeMovement };
+
+UENUM(BlueprintType)
+enum class EDialogueAdvanceMode : uint8 { Manual, Auto };
+
+UENUM(BlueprintType)
 enum class EOptionDisabledDisplayPolicy : uint8
 {
 	None,
@@ -31,13 +37,18 @@ struct NARRATIVESYSTEMRUNTIME_API FDialogueLine
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(MultiLine = "true"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Content", meta=(MultiLine="true"))
 	FText DialogueText;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	// Negative uses the localized text length estimate.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Auto", meta=(ClampMin="-1"))
+	float AutoAdvanceDuration = -1.0f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Audio")
 	TSoftObjectPtr<USoundBase> DialogueSound;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	// Legacy payload. Dialogue nodes migrate this to their independent Animation settings.
+	UPROPERTY(BlueprintReadOnly, Category="Animation", meta=(DeprecatedProperty, DeprecationMessage="Use DialogueNode.Animation."))
 	TSoftObjectPtr<UAnimMontage> DialogueMontage;
 
 	static void ExtractDialogueVariableNames(const FText& Text, TSet<FName>& OutVariableNames)
@@ -76,19 +87,19 @@ struct NARRATIVESYSTEMRUNTIME_API FOptionLine
 	GENERATED_BODY()
 
 public:
-	UPROPERTY(BlueprintReadOnly, meta=(IgnoreForMemberInitializationTest))
+	UPROPERTY(BlueprintReadOnly, Category="Identity", meta=(IgnoreForMemberInitializationTest))
 	FGuid OptionGuid = FGuid::NewGuid();
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Dialogue")
 	FDialogueLine DialogueLine;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="History")
 	bool bTrackSelected = false;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(DisplayName = "Selected Display Policy Overridden"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Display", meta=(DisplayName="Selected Display Policy Overridden"))
 	EOptionSelectedDisplayPolicy SelectedDisplayPolicy = EOptionSelectedDisplayPolicy::None;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(DisplayName = "Disabled Display Policy Overridden"))
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Display", meta=(DisplayName="Disabled Display Policy Overridden"))
 	EOptionDisabledDisplayPolicy DisabledDisplayPolicy = EOptionDisabledDisplayPolicy::None;
 
 };

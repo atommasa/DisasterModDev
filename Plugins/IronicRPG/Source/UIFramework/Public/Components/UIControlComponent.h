@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Controllers/BaseControlComponent.h"
 #include "UIDataTypes.h"
+#include "Input/TaggedInputCapture.h"
 #include "UIControlComponent.generated.h"
 
 class APlayerController;
@@ -34,6 +35,7 @@ protected:
 
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    virtual void OnControlModeChanged(const int32& NewControlMode) override;
 
 public:
     UFUNCTION(BlueprintCallable, Category = "UIControl")
@@ -116,6 +118,29 @@ public:
     UFUNCTION(BlueprintCallable, Category = "RPG|UI")
     void SetHUDWidgetVisibility(ESlateVisibility InVisibility);
 
+    // Owns only its mapping context and captures fresh digital edges before Slate widgets or gameplay bindings.
+    FGuid AcquireTaggedInputCapture(UObject* Source, UWidgetBase* Page, const FTaggedInputCaptureSettings& Settings,
+        FOnCapturedInputTag Callback, FString& Diagnostic);
+    FGuid AcquireTaggedInputCapture(UObject* Source, UWidgetBase* Page, const FTaggedInputCaptureSettings& Settings,
+        FOnCapturedInputEvent Callback, FString& Diagnostic);
+    void ReleaseTaggedInputCapture(FGuid Handle);
+    bool IsTaggedInputCaptureValid(FGuid Handle) const;
+    bool IsTaggedInputCaptureActive(FGuid Handle) const;
+    TArray<FKey> GetCapturedInputKeys(FGuid Handle, FGameplayTag Tag) const;
+    // Adapter entry point. Source must be the captured page; null observes held state and cancels accepted presses on focus loss.
+    bool RouteTaggedCaptureKey(UWidgetBase* Source, FKey Key, bool bPressed, bool bRepeat = false, bool bOwnsFocus = true);
+
+    // Sources share a temporary UI control mode. The last release restores the previous mode if still owned.
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Input")
+    bool RequestUIControl(UObject* Source);
+
+    // Keeps Enhanced Input key state when entering UI. Gameplay input cancellation still runs.
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Input")
+    bool RequestUIControlPreservingPressedKeys(UObject* Source);
+
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Input")
+    void ReleaseUIControl(UObject* Source);
+
     UFUNCTION(BlueprintPure, Category = "RPG|UI")
     bool IsGameplayInputBlocked() const;
 
@@ -178,16 +203,72 @@ private:
     UPROPERTY(Transient)
     FGameplayTagContainer UIControlTags;
 
+private:
     APlayerController* GetOwningPlayerController() const;
     UUIWidgetStack* GetStackForLayer(ERPGUILayer Layer) const;
 
     void RefreshInputState();
 
+    bool HasAnyActiveBlockingWidget() const;
+    bool HasOwnedUIControl() const;
+    bool RequestUIControlInternal(UObject* Source, bool bPreservePressedKeys);
+    void RestoreControlMode();
+
+private:
     /**
      * Real-time timestamp for the next permitted repeated navigation input.
      * Uses FPlatformTime::Seconds(), so it keeps advancing while the game is paused.
      */
     double NextNavigationAllowedRealTime = 0.0;
 
-    bool HasAnyActiveBlockingWidget() const;
+    TSet<TWeakObjectPtr<UObject>> UIControlSources;
+    ERPGControlMode PreviousControlMode = ERPGControlMode::Gameplay;
+    uint64 RequestedControlModeRevision = 0;
+    bool bEndingUIControl = false;
+    bool bApplyingUIControl = false;
+private:
+    friend class FUIWidgetMouseInputProcessor;
+    friend class UInteractiveWidget;
+    friend class UWidgetBase;
+
+    bool BlockMouseEnterWhileHidden(const FPointerEvent& Event);
+    void RouteMouseWheelWhileHidden(float WheelDelta);
+    bool IsWidgetMouseActive() const;
+    void RefreshMousePage();
+    void HideWidgetMouseIfPageStillStacked(const UWidgetBase* Page);
+    void HideWidgetMouse();
+    void ClearWidgetMouseHover();
+    void UpdateMousePresentation(bool bPageChanged = false);
+
+private:
+    TSharedPtr<class IInputProcessor> WidgetMouseInputProcessor;
+    TWeakObjectPtr<UWidgetBase> MousePage;
+    TOptional<FVector2D> MousePositionAtKeyboardInput;
+    bool bPendingMouseLeave = false;
+    bool bMouseInputUIActive = false;
+    bool bPrefersWidgetMouse = false;
+
+private:
+    friend class FTaggedUIInputProcessor;
+    bool HasTaggedInputControl() const;
+    void EndTaggedInputCapture();
+    void CancelTaggedInputPresses();
+    void UpdateTaggedInputCaptureFocus(bool bFocused);
+
+private:
+    FGuid TaggedCaptureHandle;
+    TWeakObjectPtr<UObject> TaggedCaptureOwner;
+    TWeakObjectPtr<UWidgetBase> TaggedCapturePage;
+    UPROPERTY(Transient)
+    FTaggedInputCaptureSettings TaggedCaptureSettings;
+    FOnCapturedInputEvent TaggedCaptureCallback;
+    TMap<FKey, FTaggedInputEvent> TaggedActivePresses;
+    bool bTaggedCaptureFocused = true;
+    bool bCancellingTaggedPresses = false;
+    bool bReleasingTaggedCapture = false;
+    TMap<FKey, FGameplayTag> TaggedCaptureKeys;
+    TSet<FKey> TaggedDownKeys;
+    TSet<FKey> TaggedReleaseFence;
+    TSharedPtr<class IInputProcessor> TaggedInputProcessor;
+
 };

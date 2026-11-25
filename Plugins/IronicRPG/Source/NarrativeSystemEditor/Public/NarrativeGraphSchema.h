@@ -22,6 +22,7 @@ public:
     virtual void GetGraphContextActions(FGraphContextMenuBuilder& ContextMenuBuilder) const override;
     virtual void CreateDefaultNodesForGraph(UEdGraph& Graph) const override;
     virtual TSubclassOf<URPGGraphNodeKnot> GetKnotNodeClass() const override;
+    virtual bool SupportsNodeClass(const UClass* NodeClass) const override;
 };
 
 /**

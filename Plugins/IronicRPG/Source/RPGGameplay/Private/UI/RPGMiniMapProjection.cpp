@@ -43,15 +43,3 @@ FRPGMiniMapUVBasis FRPGMiniMapProjection::BuildUVBasis(
     Result.bIsValid = FitsMaterialVector(Result.Center) && FitsMaterialVector(Result.AxisX) && FitsMaterialVector(Result.AxisY);
     return Result.bIsValid ? Result : FRPGMiniMapUVBasis();
 }
-
-bool FRPGMiniMapProjection::TryGetNorthUpAngle(float WorldYaw, float& OutAngle)
-{
-    OutAngle = 0.0f;
-    if (!FMath::IsFinite(WorldYaw))
-    {
-        return false;
-    }
-    // A source icon pointing up has zero rotation when facing world +Y; world +X faces left.
-    OutAngle = FRotator::NormalizeAxis(WorldYaw - 90.0f);
-    return true;
-}

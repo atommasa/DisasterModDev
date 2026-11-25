@@ -116,7 +116,7 @@ private:
 	void ReconcileControlledInteractor();
 	void ClearCharge();
 	bool DispatchFocusedInteraction();
-	bool ResolveFocusForTarget(UInteractableComponent& Interactable, AActor& Interactor, FResolvedFocus& OutFocus) const;
+	bool ResolveFocusForTarget(UInteractableComponent& Interactable, AActor& Interactor, FResolvedFocus& OutFocus, bool bCheckConditions = true) const;
 	bool HasLineOfSight(const UInteractableComponent& Interactable) const;
 	AActor* GetControlledInteractor() const;
 	UInteractableComponent* ResolveFocusedTarget() const;

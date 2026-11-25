@@ -19,7 +19,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnTargetInteractionEnded, FGuid, RequestId, const FInteractionResult&, Result);
 
 UCLASS(ClassGroup=(Interaction), Blueprintable, meta=(BlueprintSpawnableComponent))
-class INTERACTIONSYSTEM_API UInteractableComponent : public UActorComponent
+class INTERACTIONSYSTEM_API UInteractableComponent : public UActorComponent, public IItemInteractionRequirementProvider
 {
 	GENERATED_BODY()
 	friend class UInteractionControlComponent;
@@ -50,7 +50,8 @@ public:
 	bool CompleteInteraction(FGuid RequestId, const FInteractionResult& Result);
 
 public:
-	bool BuildFocusView(FInteractionFocusView& OutView) const;
+	virtual const FItemInteractionRequirement* GetItemInteractionRequirement() const override;
+	bool BuildFocusView(FInteractionFocusView& OutView, AActor* Interactor = nullptr, bool bCheckConditions = true) const;
 	FVector ResolveInteractionAnchor() const;
 	bool IsDetectionComponent(const UPrimitiveComponent* DetectionComponent) const;
 	void DispatchInteraction(UInteractionControlComponent* Control, AActor* Interactor, FGuid RequestId);
@@ -81,6 +82,8 @@ private:
 	void OnDetectionEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor, UPrimitiveComponent* OtherComponent, int32 OtherBodyIndex);
 
 private:
+	bool MeetsConditions(AActor* Interactor, FString& Diagnostic) const;
+	FText GetConditionsUnavailableText() const;
 	void EnsureTargetId() const;
 	void InitializeRuntimeState();
 	void BindDetectionComponents();

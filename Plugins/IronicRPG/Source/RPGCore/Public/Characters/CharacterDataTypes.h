@@ -7,30 +7,11 @@
 #include "GameplayTagContainer.h"
 #include "DataTypes/RPGId.h"
 #include "Abilities/AbilityDataTypes.h"
+#include "Items/EquipmentTypes.h"
 #include "CharacterDataTypes.generated.h"
 
 /**
- * This enum defines the availability status of a character in the game.
- */
-UENUM(BlueprintType)
-enum class ECharacterAvailabilityStatus : uint8
-{
-	// Character is not available for selection or use (e.g., not yet unlocked)
-	Unavailable = 0x00 UMETA(DisplayName = "Unavailable"),
-
-	// Character is temporarily unavailable (e.g., on a mission, captured, etc.)
-	TemporaryLeave = 0x01 UMETA(DisplayName = "TemporaryLeave"),
-
-	// Character is fully available for selection and use
-	Available = 0x02 UMETA(DisplayName = "Available"),
-
-	// Character is locked in the party, cannot be removed
-	LockedInParty = 0x04 UMETA(DisplayName = "LockedInParty"),
-
-};
-
-/**
- * This struct holds the save data for a character, including availability status, mesh, skills, and attributes.
+ * The persistent data used to initialize and restore a character instance.
  */
 USTRUCT(BlueprintType)
 struct RPGCORE_API FCharacterSaveData
@@ -38,11 +19,16 @@ struct RPGCORE_API FCharacterSaveData
     GENERATED_BODY()
 
 public:
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame)
-	ECharacterAvailabilityStatus AvailabilityStatus = ECharacterAvailabilityStatus::Unavailable;
+	UPROPERTY(BlueprintReadOnly, SaveGame, Category="Equipment")
+	FEquipmentSaveData Equipment;
 
-	// The skeletal mesh representing the character's appearance
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame, meta=(AssetBundles = "Character"))
+public:
+	// An empty selection follows the character definition; legacy saves can still carry CharacterMesh.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame, meta=(IdType="Appearance"))
+	FRPGId AppearanceId;
+
+	// Simple model default and compatible saved mesh selection. Successful appearance swaps clear the saved fallback.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame, meta=(AssetBundles="Character", DisplayName="Skeletal Mesh"))
 	TObjectPtr<class USkeletalMesh> CharacterMesh = nullptr;
 
 	// Array of abilities the character has learned
@@ -50,10 +36,10 @@ public:
 	TArray<FAbilityData> LearnedAbilities;
 
 	// Map of input IDs to equipped abilities
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame, meta=(Categories = "Ability.Input", IdType = "Ability"))
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame, meta=(Categories = "Input", IdType = "Ability"))
 	TMap<FGameplayTag, FRPGId> EquippedAbilities;
 
-	// Map of gameplay attributes and their corresponding values
+	// Persistent attribute bases, including permanent growth and current resource consumption; excludes active modifiers.
     UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, SaveGame)
     TMap<FGameplayAttribute, float> Attributes;
 
@@ -101,11 +87,11 @@ struct FCharacterAnimEntry
 	TSoftObjectPtr<UAnimMontage> Montage = nullptr;
 
 	// The play rate of the montage.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	float PlayRate = 1.0f;
 
 	// The section of the montage to start from.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	FName StartSection = NAME_None;
 
 	// Whether to stop the montage when the ability ends.
@@ -113,11 +99,11 @@ struct FCharacterAnimEntry
 	bool bStopWhenAbilityEnds = true;
 
 	// The scale applied to root motion translation from the montage.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	float AnimRootMotionTranslationScale = 1.f;
 
 	// The time in seconds to start the montage from.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	float StartTimeSeconds = 0.f;
 
 	// Whether to allow interruption after blend out.

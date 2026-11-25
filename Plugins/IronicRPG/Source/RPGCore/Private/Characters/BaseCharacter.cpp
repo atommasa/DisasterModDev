@@ -1,7 +1,9 @@
-﻿// Copyright Ironic Studio. All Rights Reserved.
+// Copyright Ironic Studio. All Rights Reserved.
 
 
 #include "Characters/BaseCharacter.h"
+#include "Characters/CharacterAppearanceAsset.h"
+#include "Characters/Components/CharacterAppearanceComponent.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Characters/Components/CombatComponent.h"
 #include "Characters/Components/CharacterAbilitySystemComponent.h"
@@ -17,12 +19,16 @@
 #include "Assets/RPGAssetLibrary.h"
 
 #include "AIController.h"
+#include "BrainComponent.h"
 #include "NavigationInvokerComponent.h"
 
 #include "Chooser.h"
 #include "ChooserFunctionLibrary.h"
 #include "ObjectChooser_Asset.h"
 #include "GameplayTagColumn.h"
+
+FOnCharacterDataInitialized ABaseCharacter::OnCharacterReady;
+FOnCharacterDataInitialized ABaseCharacter::OnCharacterEndingPlay;
 
 // Sets default values
 ABaseCharacter::ABaseCharacter(const FObjectInitializer& ObjectInitializer)
@@ -53,14 +59,12 @@ ABaseCharacter::ABaseCharacter(const FObjectInitializer& ObjectInitializer)
 		MeshComp->SetRelativeRotation(FRotator(0.f, 270.f, 0.f));
 	}
 
-	// Create Combat Component
-	CombatComponent = CreateDefaultSubobject<UCombatComponent>(TEXT("CombatComp"));
-
 	// Create Navigation Invoker Component
 	NavigationInvoker = CreateDefaultSubobject<UNavigationInvokerComponent>(TEXT("NavigationInvokerComp"));
 
 	// Create AbilitySystemComponent
 	AbilitySystemComponent = CreateDefaultSubobject<URPGAbilitySystemComponent>(TEXT("AbilitySystemComp"));
+	AppearanceComponent = CreateDefaultSubobject<UCharacterAppearanceComponent>(TEXT("AppearanceComp"));
 
 	AutoPossessAI = EAutoPossessAI::Disabled;
 
@@ -73,19 +77,29 @@ void ABaseCharacter::BeginPlay()
 
 	// Initialize team tag
 	ResetDefaultTeamTag();
+	bCharacterEndedPlay = false;
+	if (bInitializeOnBeginPlay && CharacterId.IsValid() && !IsCharacterDataInitialized() && !ActiveCharacterInitialization)
+	{
+		InitCharacterDataDefaultById(CharacterId);
+	}
 }
 
 void ABaseCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bCharacterEndedPlay = true;
+	OnCharacterEndingPlay.Broadcast(this);
+	CancelCharacterInitialization();
+	bCharacterDataInitialized = false;
+	OnCharacterDataInitializing.Broadcast(this);
 	// Do not allow an old animation preload request to complete after this
 	// character has entered EndPlay or after a world travel has completed.
 	CancelActiveAnimPreload();
 
 	if (AIController)
 	{
-		if (UBehaviorTreeComponent* BTComponent = Cast<UBehaviorTreeComponent>(AIController->GetBrainComponent()))
+		if (UBrainComponent* Brain = AIController->GetBrainComponent())
 		{
-			BTComponent->StopTree(EBTStopMode::Safe);
+			Brain->StopLogic(TEXT("Character EndPlay"));
 		}
 
 		AIController->UnPossess();
@@ -98,9 +112,14 @@ void ABaseCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ABaseCharacter::PostInitializeComponents()
 {
+	// Blueprint components already exist; resolve combat before Pawn initialization may auto-possess.
+	CombatComponent = FindComponentByClass<UCombatComponent>();
+
 	Super::PostInitializeComponents();
 
-	if (!AbilitySystemComponent)
+	EnsureInstanceId();
+
+	if (!GetWorld() || !GetWorld()->IsGameWorld() || !AbilitySystemComponent)
 	{
 		return;
 	}
@@ -112,19 +131,94 @@ void ABaseCharacter::PostInitializeComponents()
 		return;
 	}
 	
-	// Create Attribute Sets
+	// Create configured Attribute Sets before character data is available.
 	for (TSubclassOf<URPGAttributeSet> AttributeClass : AttributeSets)
 	{
-		URPGAttributeSet* Attributes = NewObject<URPGAttributeSet>(this, AttributeClass);
-		AbilitySystemComponent->AddSpawnedAttribute(Attributes);
-		Attributes->BindAttributeChangedDelegates(AbilitySystemComponent);
+		AddCharacterAttributeSet(AttributeClass);
+	}
+}
 
-		if (UCombatAttributeSet* CombatAttributes = Cast<UCombatAttributeSet>(Attributes))
+void ABaseCharacter::EnsureInstanceId()
+{
+	if (IsTemplate()) { return; }
+	const ABaseCharacter* Archetype = Cast<ABaseCharacter>(GetArchetype());
+	if (!InstanceId.IsValid() || (Archetype && Archetype != this && InstanceId == Archetype->InstanceId))
+	{
+		InstanceId = FGuid::NewGuid();
+#if WITH_EDITOR
+		bInstanceIdNeedsSave = true;
+#endif
+	}
+#if WITH_EDITOR
+	// PostLoad may precede the owning world's adoption by the editor.
+	if (bInstanceIdNeedsSave && !IsRunningCommandlet() && GetWorld() && GetWorld() == GWorld && GetWorld()->WorldType == EWorldType::Editor)
+	{
+		MarkPackageDirty();
+		bInstanceIdNeedsSave = false;
+	}
+#endif
+}
+
+void ABaseCharacter::PostActorCreated()
+{
+	Super::PostActorCreated();
+	EnsureInstanceId();
+}
+
+void ABaseCharacter::PostLoad()
+{
+	Super::PostLoad();
+	EnsureInstanceId();
+}
+
+void ABaseCharacter::OnConstruction(const FTransform& Transform)
+{
+	Super::OnConstruction(Transform);
+	EnsureInstanceId();
+#if WITH_EDITOR
+	UpdateCharacterPreview();
+#endif
+}
+
+void ABaseCharacter::PostRegisterAllComponents()
+{
+	Super::PostRegisterAllComponents();
+	EnsureInstanceId();
+#if WITH_EDITOR
+	UpdateCharacterPreview();
+#endif
+}
+
+void ABaseCharacter::ApplyCharacterDimensions(const UCharacterAsset* Asset)
+{
+	GetCapsuleComponent()->SetCapsuleSize(Asset->GetDefaultCapsuleRadius(), Asset->GetDefaultCapsuleHalfHeight());
+	GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -Asset->GetDefaultCapsuleHalfHeight()));
+}
+
+void ABaseCharacter::AddCharacterAttributeSet(TSubclassOf<URPGAttributeSet> AttributeClass)
+{
+	if (!HasAuthority() || !AbilitySystemComponent || !AttributeClass || AttributeClass->HasAnyClassFlags(CLASS_Abstract))
+	{
+		return;
+	}
+	for (const UAttributeSet* Existing : AbilitySystemComponent->GetSpawnedAttributes())
+	{
+		if (Existing && Existing->IsA(AttributeClass))
+		{
+			return;
+		}
+	}
+	URPGAttributeSet* Attributes = NewObject<URPGAttributeSet>(this, AttributeClass);
+	AbilitySystemComponent->AddSpawnedAttribute(Attributes);
+	Attributes->BindAttributeChangedDelegates(AbilitySystemComponent);
+	if (UCombatAttributeSet* CombatAttributes = Cast<UCombatAttributeSet>(Attributes))
+	{
+		CombatComponent = FindComponentByClass<UCombatComponent>();
+		if (IsValid(CombatComponent) && CombatComponent->IsRegistered())
 		{
 			CombatAttributes->OnOutOfHealth.AddUObject(CombatComponent, &UCombatComponent::RequestDeath);
 			CombatAttributes->OnRevive.AddUObject(CombatComponent, &UCombatComponent::RequestRevive);
-			CombatAttributes->OnTakeDamage.AddUObject(CombatComponent, &UCombatComponent::RequestHitReaction);
-			// CombatAttributes->OnHeal.AddUObject(CombatComponent, &UCombatComponent::HandleHeal);
+			CombatAttributes->OnTakeDamage.AddUObject(CombatComponent, &UCombatComponent::HandleDamage);
 		}
 	}
 }
@@ -479,24 +573,159 @@ bool ABaseCharacter::IsAIControlled() const
 	return Controller ? Controller->IsA(AAIController::StaticClass()) : false;
 }
 
+TSharedRef<ABaseCharacter::FCharacterInitializationRequest> ABaseCharacter::BeginCharacterInitialization(
+	const FRPGId& Id, const FCharacterSaveData& Data)
+{
+	CancelCharacterInitialization();
+	bCharacterDataInitialized = false;
+	CharacterId = Id;
+	ActiveCharacterInitialization = MakeShared<FCharacterInitializationRequest>();
+	ActiveCharacterInitialization->Id = Id;
+	ActiveCharacterInitialization->Data = Data;
+	return ActiveCharacterInitialization.ToSharedRef();
+}
+
+void ABaseCharacter::CancelCharacterInitialization()
+{
+	++CharacterDataGeneration;
+	AppearanceComponent->CancelRequest();
+	CancelPendingAnimMontageRequests();
+	CancelActiveAnimPreload();
+	FinishCharacterInitialization(false);
+}
+
+void ABaseCharacter::FinishCharacterInitialization(bool bSucceeded)
+{
+	TSharedPtr<FCharacterInitializationRequest> Request = MoveTemp(ActiveCharacterInitialization);
+	if (Request)
+	{
+		Request->bFinished = true;
+		Request->bSucceeded = bSucceeded;
+	}
+
+	if (bSucceeded && !bCharacterEndedPlay && !IsActorBeingDestroyed())
+	{
+		if (bAutoRegister && GetWorld() && GetWorld()->IsGameWorld())
+		{
+			OnCharacterReady.Broadcast(this);
+		}
+		OnCharacterDataInitialized.Broadcast(this);
+		TryFinishAttributeResourceRestoration();
+	}
+
+	if (Request)
+	{
+		Request->Completed.Broadcast();
+	}
+}
+
+TRPGCoroutine<TRPGAsyncResult<>> ABaseCharacter::WaitForCharacterInitialization(
+	TWeakObjectPtr<ABaseCharacter> Character, TSharedRef<FCharacterInitializationRequest> Request)
+{
+	if (!Request->bFinished)
+	{
+		const auto Result = co_await RPGFlow::WaitDelegate(Character.Get(), Request->Completed);
+		if (!Result.WasCompleted())
+		{
+			co_return TRPGAsyncResult<>::Failure(TEXT("Character.EndedPlay"), TEXT("Character initialization was interrupted."));
+		}
+	}
+
+	ABaseCharacter* Instance = Character.Get();
+	if (!Request->bSucceeded || !Instance || Instance->HasCharacterEndedPlay() || !Instance->IsCharacterDataInitialized())
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Character.InitializationFailed"), TEXT("Character initialization failed or was superseded."));
+	}
+	co_return TRPGAsyncResult<>::Success();
+}
+
+TRPGCoroutine<TRPGAsyncResult<>> ABaseCharacter::InitializeCharacterAsync(FRPGId Id, FCharacterSaveData Data)
+{
+	if (bCharacterEndedPlay || IsActorBeingDestroyed() || !GetWorld() || !GetWorld()->IsGameWorld() || !Id.IsValid())
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Character.InvalidRequest"), TEXT("Character initialization requires a live game actor and a valid Id."));
+	}
+
+	// Identical pending requests share initialization; changed save data supersedes the old request.
+	if (ActiveCharacterInitialization && ActiveCharacterInitialization->Id == Id &&
+		FCharacterSaveData::StaticStruct()->CompareScriptStruct(&ActiveCharacterInitialization->Data, &Data, 0))
+	{
+		co_return co_await WaitForCharacterInitialization(this, ActiveCharacterInitialization.ToSharedRef());
+	}
+
+	const TSharedRef<FCharacterInitializationRequest> Request = BeginCharacterInitialization(Id, Data);
+	const TWeakObjectPtr<ABaseCharacter> WeakThis(this);
+	URPGAssetLibrary::LoadAssetByRPGIdAsync(Id, { "Character", "UI" }, [WeakThis, Request, Data](URPGPrimaryAsset* Result)
+		{
+			ABaseCharacter* Character = WeakThis.Get();
+			if (!Character || Character->bCharacterEndedPlay || Character->IsActorBeingDestroyed() ||
+				Character->ActiveCharacterInitialization != Request || Request->bAssetDataApplied)
+			{
+				return;
+			}
+			const UCharacterAsset* Asset = Cast<UCharacterAsset>(Result);
+			if (!Asset || Asset->GetId() != Request->Id)
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Character asset load failed for %s"), *Request->Id.ToString());
+				Character->FinishCharacterInitialization(false);
+				return;
+			}
+			Request->bAssetDataApplied = true;
+			Character->bApplyCharacterDataForRequest = true;
+			Character->InitCharacterData(Asset, Data);
+			Character->bApplyCharacterDataForRequest = false;
+		});
+
+	co_return co_await WaitForCharacterInitialization(WeakThis, Request);
+}
+
+TRPGCoroutine<TRPGAsyncResult<>> ABaseCharacter::InitializeCharacterAsync(const UCharacterAsset* Asset, FCharacterSaveData Data)
+{
+	if (!Asset || bCharacterEndedPlay || IsActorBeingDestroyed() || !GetWorld() || !GetWorld()->IsGameWorld())
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Character.InvalidRequest"), TEXT("Character initialization requires a live game actor and an asset."));
+	}
+
+	const TSharedRef<FCharacterInitializationRequest> Request = BeginCharacterInitialization(Asset->GetId(), Data);
+	const TWeakObjectPtr<ABaseCharacter> WeakThis(this);
+	bApplyCharacterDataForRequest = true;
+	InitCharacterData(Asset, Data);
+	bApplyCharacterDataForRequest = false;
+	co_return co_await WaitForCharacterInitialization(WeakThis, Request);
+}
+
 void ABaseCharacter::InitCharacterData(const UCharacterAsset* Asset, const FCharacterSaveData& Data)
+{
+	if (bApplyCharacterDataForRequest)
+	{
+		bApplyCharacterDataForRequest = false;
+		ApplyCharacterData(Asset, Data);
+		return;
+	}
+	InitializeCharacterAsync(Asset, Data);
+}
+
+void ABaseCharacter::ApplyCharacterData(const UCharacterAsset* Asset, const FCharacterSaveData& Data)
 {
 	if (!Asset)
 	{
 		return;
 	}
 
-	CharacterAsset = Asset;
-
-	GetCapsuleComponent()->SetCapsuleHalfHeight(Asset->GetDefaultCapsuleHalfHeight());
-	GetCapsuleComponent()->SetCapsuleRadius(Asset->GetDefaultCapsuleRadius());
-	GetMesh()->SetRelativeLocation(FVector(0.f, 0.f, -Asset->GetDefaultCapsuleHalfHeight()));
-
-	// Check Behavior Tree
-	if (!Asset->GetBehaviorTree().IsValid())
+	FString AbilityError;
+	if (!Asset->ValidateAbilityDefinitions(AbilityError))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[ABaseCharacter::InitCharacterData] No behavior tree found for character %s"), *GetName());
+		UE_LOG(LogTemp, Warning, TEXT("Character initialization rejected: %s"), *AbilityError);
+		FinishCharacterInitialization(false);
+		return;
 	}
+
+	bCharacterDataInitialized = false;
+	bCharacterDataSetupInProgress = true;
+	CharacterAsset = Asset;
+	CharacterId = Asset->GetId();
+
+	ApplyCharacterDimensions(Asset);
 
 	// Check Animation Table
 	if (!Asset->GetAnimationTable().IsValid())
@@ -504,7 +733,7 @@ void ABaseCharacter::InitCharacterData(const UCharacterAsset* Asset, const FChar
 		UE_LOG(LogTemp, Warning, TEXT("[ABaseCharacter::InitCharacterData] No animation table found for character %s"), *GetName());
 	}
 
-	/*if ()*/
+	if (!Controller)
 	{
 		SpawnDefaultController();
 	}
@@ -517,6 +746,7 @@ void ABaseCharacter::InitCharacterData(const UCharacterAsset* Asset, const FChar
 	else
 	{
 		FCharacterSaveData NewData = Asset->GetDefaultData();
+		if (bUseCharacterDataMap) { NewData.Equipment = Data.Equipment; }
 		NewData.bIsSaveData = true; // Mark as save data
 
 		SetCharacterData(NewData); // Set default data first
@@ -531,43 +761,26 @@ void ABaseCharacter::InitCharacterData(const UCharacterAsset* Asset, const FChar
 			UE_LOG(LogTemp, Warning, TEXT("[ABaseCharacter::InitCharacterData] No growth table found for character %s"), *GetName());
 		}
 	}
+	bCharacterDataSetupInProgress = false;
+	if (bCharacterDataInitialized)
+	{
+		FinishCharacterInitialization(true);
+	}
 }
 
 void ABaseCharacter::InitCharacterDataById(const FRPGId& InId, const FCharacterSaveData& Data)
 {
-	const FCharacterSaveData DataCopy = Data;
-	TWeakObjectPtr<ABaseCharacter> WeakThis(this);
-
-	URPGAssetLibrary::LoadAssetByRPGIdAsync(InId, { "Character", "UI" }, [WeakThis, DataCopy](URPGPrimaryAsset* Result)
-		{
-			if (ABaseCharacter* Character = WeakThis.Get())
-			{
-				Character->InitCharacterData(Cast<UCharacterAsset>(Result), DataCopy);
-			}
-		});
+	InitializeCharacterAsync(InId, Data);
 }
 
 void ABaseCharacter::InitCharacterDataDefault(const UCharacterAsset* Asset)
 {
-	if (!Asset)
-	{
-		return;
-	}
-
-	InitCharacterData(Asset, Asset->GetDefaultData());
+	InitCharacterData(Asset, FCharacterSaveData());
 }
 
 void ABaseCharacter::InitCharacterDataDefaultById(const FRPGId& InId)
 {
-	TWeakObjectPtr<ABaseCharacter> WeakThis(this);
-
-	URPGAssetLibrary::LoadAssetByRPGIdAsync(InId, { "Character", "UI" }, [WeakThis](URPGPrimaryAsset* Result)
-		{
-			if (ABaseCharacter* Character = WeakThis.Get())
-			{
-				Character->InitCharacterDataDefault(Cast<UCharacterAsset>(Result));
-			}
-		});
+	InitializeCharacterAsync(InId, FCharacterSaveData());
 }
 
 void ABaseCharacter::InitAttributeWithGrowthCurve(const UCurveTable* CurveTable)
@@ -610,9 +823,35 @@ void ABaseCharacter::InitAttributeWithGrowthCurve(const UCurveTable* CurveTable)
 
 void ABaseCharacter::SetCharacterData(const FCharacterSaveData& Data)
 {
-	if (Data.CharacterMesh)
+	if (bCharacterEndedPlay || IsActorBeingDestroyed())
 	{
-		GetMesh()->SetSkeletalMesh(Data.CharacterMesh);
+		return;
+	}
+	if (!bCharacterDataSetupInProgress)
+	{
+		CancelCharacterInitialization();
+	}
+	// Keep the request origin: default data is promoted to bIsSaveData before reaching this setter.
+	bNeedsInitialResourceScaling = bCharacterDataSetupInProgress && ActiveCharacterInitialization &&
+		!ActiveCharacterInitialization->Data.bIsSaveData;
+	const uint32 Generation = ++CharacterDataGeneration;
+	bCharacterDataInitialized = false;
+	AttributeResourceRestoreOwners.Reset();
+	OnCharacterDataInitializing.Broadcast(this);
+	AppearanceComponent->CancelRequest();
+	FTransform VisualBase = CastChecked<USkeletalMeshComponent>(GetMesh()->GetArchetype())->GetRelativeTransform();
+	if (CharacterAsset) { VisualBase.SetLocation(FVector(0.f, 0.f, -CharacterAsset->GetDefaultCapsuleHalfHeight())); }
+	AppearanceComponent->SetVisualBaseTransform(VisualBase);
+	if (!Data.AppearanceId.IsValid() && Data.CharacterMesh) { AppearanceComponent->RestoreLegacyAppearance(Data.CharacterMesh); }
+
+	// Native placed actors can infer missing sets from their definition/save attributes.
+	for (const auto& Pair : Data.Attributes)
+	{
+		UClass* AttributeClass = Pair.Key.IsValid() ? Pair.Key.GetAttributeSetClass() : nullptr;
+		if (AttributeClass && AttributeClass->IsChildOf(URPGAttributeSet::StaticClass()))
+		{
+			AddCharacterAttributeSet(AttributeClass);
+		}
 	}
 
 	for (UAttributeSet* Set : AbilitySystemComponent->GetSpawnedAttributes())
@@ -624,15 +863,28 @@ void ABaseCharacter::SetCharacterData(const FCharacterSaveData& Data)
 	}
 
 	// Unlearn all current abilities
-	AbilitySystemComponent->UnlearnAllAbilities();
+	AbilitySystemComponent->ResetAbilitiesForCharacterData();
 
-	// Learn default and saved abilities
-	TArray<FAbilityData> AbilitiesToLearn;
-	AbilitiesToLearn.Append(DefaultAbilities);
-	AbilitiesToLearn.Append(Data.LearnedAbilities);
-	
-	AbilitySystemComponent->LearnAbilities(AbilitiesToLearn, [this, Data](const TArray<FAbilityData>& LearnedAbilities)
+	// Saved learned records are authoritative; never re-seed forgotten initial skills.
+	TArray<FAbilityData> AbilitiesToLearn = GetInnateAbilities();
+	for (FAbilityData AbilityData : Data.LearnedAbilities)
+	{
+		FAbilityData Innate;
+		if (FindInnateAbility(AbilityData.AbilityId, Innate)) { continue; }
+		AbilityData.bSaveToCharacterData = true;
+		AbilitiesToLearn.Add(AbilityData);
+	}
+
+	CharacterSaveData = Data;
+	AbilitySystemComponent->LearnAbilities(AbilitiesToLearn,
+		[WeakCharacter = TWeakObjectPtr<ABaseCharacter>(this), Data, Generation](const TArray<FAbilityData>& LearnedAbilities)
 		{
+			ABaseCharacter* CharacterOwner = WeakCharacter.Get();
+			if (!CharacterOwner || CharacterOwner->CharacterDataGeneration != Generation ||
+				CharacterOwner->IsActorBeingDestroyed() || CharacterOwner->bCharacterEndedPlay)
+			{
+				return;
+			}
 			for (TPair<FGameplayTag, FRPGId> Pair : Data.EquippedAbilities)
 			{
 				if (!Pair.Key.IsValid() || !Pair.Value.IsValid())
@@ -640,19 +892,73 @@ void ABaseCharacter::SetCharacterData(const FCharacterSaveData& Data)
 					continue;
 				}
 
-				AbilitySystemComponent->EquipAbilityById(Pair.Value, Pair.Key);
+				CharacterOwner->AbilitySystemComponent->EquipAbilityById(Pair.Value, Pair.Key);
 			}
 
-			PreloadAnimData([WeakThis = TWeakObjectPtr<const ABaseCharacter>(this)]()
+			CharacterOwner->PreloadAnimData([WeakThis = WeakCharacter, Generation]()
 				{
-					if (ABaseCharacter* StrongThis = const_cast<ABaseCharacter*>(WeakThis.Get()))
+					if (ABaseCharacter* StrongThis = WeakThis.Get())
 					{
-						StrongThis->OnCharacterDataInitialized.Broadcast(StrongThis);
+						if (StrongThis->CharacterDataGeneration != Generation || StrongThis->IsActorBeingDestroyed() || StrongThis->bCharacterEndedPlay)
+						{
+							return;
+						}
+							StrongThis->CompleteCharacterDataSetup(Generation);
 					}
 				});
 		});
 
-	CharacterSaveData = Data;
+}
+
+TArray<FAbilityData> ABaseCharacter::GetInnateAbilities() const
+{
+	TArray<FAbilityData> Result = CharacterAsset ? CharacterAsset->GetInnateAbilities() : TArray<FAbilityData>();
+	// Preserve serialized Blueprint grants while new authoring lives on the character definition.
+	for (FAbilityData Legacy : DefaultAbilities)
+	{
+		if (!Result.ContainsByPredicate([&Legacy](const FAbilityData& Item) { return Item.AbilityId == Legacy.AbilityId; }))
+		{
+			Legacy.bSaveToCharacterData = false;
+			Result.Add(Legacy);
+		}
+	}
+	return Result;
+}
+
+bool ABaseCharacter::FindInnateAbility(FRPGId AbilityId, FAbilityData& OutData) const
+{
+	for (const FAbilityData& Item : GetInnateAbilities())
+	{
+		if (Item.AbilityId == AbilityId) { OutData = Item; return true; }
+	}
+	OutData = FAbilityData();
+	return false;
+}
+
+FSimpleDelegate ABaseCharacter::DeferAttributeResourceRestoration(UObject* Requester)
+{
+	if (!IsValid(Requester) || bCharacterEndedPlay) { return FSimpleDelegate(); }
+	AttributeResourceRestoreOwners.Add(Requester);
+	const uint32 Generation = CharacterDataGeneration;
+	TWeakObjectPtr<ABaseCharacter> WeakThis(this);
+	TWeakObjectPtr<UObject> WeakRequester(Requester);
+	return FSimpleDelegate::CreateLambda([WeakThis, WeakRequester, Generation]()
+	{
+		if (ABaseCharacter* Character = WeakThis.Get(); Character && Character->CharacterDataGeneration == Generation)
+		{
+			Character->AttributeResourceRestoreOwners.Remove(WeakRequester);
+			Character->TryFinishAttributeResourceRestoration();
+		}
+	});
+}
+
+void ABaseCharacter::TryFinishAttributeResourceRestoration()
+{
+	for (auto It = AttributeResourceRestoreOwners.CreateIterator(); It; ++It) { if (!It->IsValid()) { It.RemoveCurrent(); } }
+	if (IsCharacterDataInitialized() && !bCharacterEndedPlay && AttributeResourceRestoreOwners.IsEmpty())
+	{
+		URPGAttributeSet::ClampRestoredResources(AbilitySystemComponent);
+	}
 }
 
 const FCharacterSaveData& ABaseCharacter::GetCharacterData() const
@@ -665,14 +971,15 @@ const FCharacterSaveData& ABaseCharacter::GetCharacterData() const
 		}
 	}
 
+	CharacterSaveData.EquippedAbilities = AbilitySystemComponent->GetEquippedAbilities();
 	CharacterSaveData.LearnedAbilities.Empty();
 
 	for (const auto& AbilityDataPair : AbilitySystemComponent->GetLearnedAbilities())
 	{
 		const FAbilityData& AbilityData = AbilityDataPair.Value;
 
-		// Only save learned abilities, skip default abilities
-		if (AbilityData.AbilityGrantType == EAbilitySavePolicy::NonSavable || AbilityData.AbilityGrantType == EAbilitySavePolicy::Default)
+		// Persist only explicitly saveable learned records.
+		if (!AbilityData.bSaveToCharacterData || AbilitySystemComponent->IsInnateAbilityById(AbilityData.AbilityId))
 		{
 			continue;
 		}
@@ -684,17 +991,85 @@ const FCharacterSaveData& ABaseCharacter::GetCharacterData() const
 }
 
 #if WITH_EDITOR
+void ABaseCharacter::PostDuplicate(EDuplicateMode::Type DuplicateMode)
+{
+	Super::PostDuplicate(DuplicateMode);
+	if (DuplicateMode != EDuplicateMode::PIE && !IsTemplate())
+	{
+		InstanceId = FGuid::NewGuid();
+	}
+}
+
+void ABaseCharacter::PostEditImport()
+{
+	Super::PostEditImport();
+	if (!IsTemplate()) { InstanceId = FGuid::NewGuid(); }
+	UpdateCharacterPreview();
+}
+
+void ABaseCharacter::PostEditUndo()
+{
+	Super::PostEditUndo();
+	EnsureInstanceId();
+	UpdateCharacterPreview();
+}
+
+void ABaseCharacter::UpdateCharacterPreview()
+{
+	// Preview only applies appearance; it never initializes GAS, AI, saves or the runtime registry.
+	if (IsTemplate() || !GetWorld() || GetWorld()->WorldType != EWorldType::Editor || !UAssetManager::IsInitialized()) { return; }
+	const UCharacterAsset* Asset = CharacterId.IsValid() ? Cast<UCharacterAsset>(URPGAssetLibrary::LoadAssetByRPGId(CharacterId)) : nullptr;
+	if (Asset && Asset->GetId() == CharacterId)
+	{
+		ApplyCharacterDimensions(Asset);
+		const USkeletalMeshComponent* MeshTemplate = CastChecked<USkeletalMeshComponent>(GetMesh()->GetArchetype());
+		USkeletalMesh* DefinitionMesh = Asset->GetDefaultData().CharacterMesh.Get();
+		FTransform Base = MeshTemplate->GetRelativeTransform();
+		Base.SetLocation(FVector(0.f, 0.f, -Asset->GetDefaultCapsuleHalfHeight()));
+		AppearanceComponent->SetVisualBaseTransform(Base);
+		UCharacterAppearanceAsset* Appearance = Asset->GetDefaultAppearance().LoadSynchronous();
+		if (Appearance)
+		{
+			TArray<FSoftObjectPath> Paths;
+			Appearance->GatherResourcePaths(Paths);
+			for (const FSoftObjectPath& Path : Paths) { Path.TryLoad(); }
+			FString Error;
+			if (!AppearanceComponent->ApplyLoadedAppearance(Appearance, Error))
+			{
+				AppearanceComponent->RestoreLegacyAppearance(DefinitionMesh);
+			}
+		}
+		else { AppearanceComponent->RestoreLegacyAppearance(DefinitionMesh ? DefinitionMesh : MeshTemplate->GetSkeletalMeshAsset()); }
+		PreviewCharacterId = CharacterId;
+	}
+	else if (PreviewCharacterId.IsValid())
+	{
+		// Clearing an Id restores the Blueprint's authored component defaults.
+		const USkeletalMeshComponent* MeshTemplate = CastChecked<USkeletalMeshComponent>(GetMesh()->GetArchetype());
+		const UCapsuleComponent* CapsuleTemplate = CastChecked<UCapsuleComponent>(GetCapsuleComponent()->GetArchetype());
+		AppearanceComponent->RestoreLegacyAppearance(MeshTemplate->GetSkeletalMeshAsset());
+		GetMesh()->SetRelativeLocation(MeshTemplate->GetRelativeLocation());
+		GetCapsuleComponent()->SetCapsuleSize(CapsuleTemplate->GetUnscaledCapsuleRadius(), CapsuleTemplate->GetUnscaledCapsuleHalfHeight());
+		PreviewCharacterId = FRPGId();
+	}
+}
+
 void ABaseCharacter::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	const FName& PropertyName = PropertyChangedEvent.GetPropertyName();
+	if (PropertyName == GET_MEMBER_NAME_CHECKED(ABaseCharacter, CharacterId) ||
+		PropertyChangedEvent.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(ABaseCharacter, CharacterId))
+	{
+		UpdateCharacterPreview();
+	}
 
 	if (PropertyName == GET_MEMBER_NAME_CHECKED(ABaseCharacter, DefaultAbilities))
 	{
 		for (FAbilityData& AbilityData : DefaultAbilities)
 		{
-			AbilityData.AbilityGrantType = EAbilitySavePolicy::NonSavable;
+			AbilityData.bSaveToCharacterData = false;
 
 #if WITH_EDITORONLY_DATA
 			AbilityData.bSavePolicyLock = true;

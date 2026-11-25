@@ -59,7 +59,12 @@ protected:
 
 public:
 	// Returns the class associated with a given asset type name.
-	UClass* GetAssetTypeClass(const FName& AssetTypeName) const { return AssetTypeMap.FindRef(AssetTypeName); }
+	UClass* GetAssetTypeClass(const FName& AssetTypeName) const
+	{
+		if (UClass* Class = AssetTypeMap.FindRef(AssetTypeName)) { return Class; }
+		FPrimaryAssetTypeInfo Info;
+		return GetPrimaryAssetTypeInfo(AssetTypeName, Info) ? static_cast<UClass*>(Info.AssetBaseClassLoaded) : nullptr;
+	}
 
 	// Returns the prefix for a given Id type
 	UFUNCTION(BlueprintCallable, Category = "RPGId")

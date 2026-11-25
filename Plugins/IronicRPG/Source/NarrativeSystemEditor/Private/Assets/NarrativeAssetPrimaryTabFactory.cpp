@@ -22,25 +22,7 @@ TSharedRef<SWidget> NarrativeAssetPrimaryTabFactory::CreateTabBody(const FWorkfl
 		return SNullWidget::NullWidget;
 	}
 
-	SGraphEditor::FGraphEditorEvents GraphEvents;
-	GraphEvents.OnSelectionChanged.BindRaw(App.Get(), &NarrativeAssetEditorApp::OnGraphSelectionChanged);
-
-	TSharedPtr<SGraphEditor> GraphEditor =
-		SNew(SGraphEditor)
-		.IsEditable(true)
-		.GraphEvents(GraphEvents)
-		.GraphToEdit(App->GetWorkingGraph())
-		.AdditionalCommands(App->GetCommandList());
-
-	App->SetWorkingGraphUI(GraphEditor);
-	
-	return SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.FillHeight(1.0f)
-		.HAlign(HAlign_Fill)
-		[
-			GraphEditor.ToSharedRef()
-		];
+	return App->CreateWorkingGraphWidget();
 }
 
 FText NarrativeAssetPrimaryTabFactory::GetTabToolTipText(const FWorkflowTabSpawnInfo& Info) const

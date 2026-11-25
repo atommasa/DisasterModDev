@@ -23,6 +23,9 @@ public:
     FGuid PinId;
 
     UPROPERTY()
+    FGuid OptionGuid;
+
+    UPROPERTY()
     UNarrativeRuntimePin* Connection = nullptr;
 
     UPROPERTY()
@@ -39,7 +42,7 @@ public:
     FGuid NodeGuid;
 
     UPROPERTY()
-    UNarrativeRuntimePin* InputPin;
+    UNarrativeRuntimePin* InputPin = nullptr;
 
     UPROPERTY()
     TArray<UNarrativeRuntimePin*> OutputPins;
@@ -67,6 +70,12 @@ class NARRATIVESYSTEMRUNTIME_API UNarrativeRuntimeGraph : public UObject
 
 public:
     UPROPERTY()
+    UNarrativeRuntimeNode* EntryNode = nullptr;
+
+    UPROPERTY()
     TArray<UNarrativeRuntimeNode*> Nodes;
+
+    UPROPERTY()
+    TArray<TObjectPtr<UNarrativeRuntimeNode>> ConditionalStarts;
 
 };

@@ -1,5 +1,6 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #include "RPGReleaseSealService.h"
+#include "RPGIdMigrationSave.h"
 #include "RPGIdClaimSnapshot.h"
 #include "RPGIdPendingReservationCoordinator.h"
 #include "Assets/RPGPrimaryAsset.h"
@@ -355,6 +356,7 @@ bool FRPGReleaseSealService::ReadHistory(FRPGReleaseHistory& History, FText& Err
 
 bool FRPGReleaseSealService::CheckMutation(const FRPGId& Previous, const FRPGId& Candidate, FText& Error)
 {
+	if (Previous != Candidate && !FRPGIdMigrationSave::CheckReady(Error)) { return false; }
 	FRPGReleaseHistory History;
 	if (!ReadHistory(History, Error)) { return false; }
 	if (Previous != Candidate && (History.ReservedIds.Contains(Previous.Id) || History.ReservedIds.Contains(Candidate.Id)))
@@ -366,6 +368,7 @@ bool FRPGReleaseSealService::CheckMutation(const FRPGId& Previous, const FRPGId&
 
 bool FRPGReleaseSealService::ValidateHistory(FText& Error)
 {
+	if (!FRPGIdMigrationSave::CheckReady(Error)) { return false; }
 	FRPGReleaseHistory History;
 	if (!ReadHistory(History, Error) || !CheckOwners(History, Error)) { return false; }
 	if (!bSealing && History.PreparedIndex != INDEX_NONE) { return Fail(Error, TEXT("A prepared release requires explicit Resume or Abort before release validation.")); }
@@ -382,6 +385,7 @@ bool FRPGReleaseSealService::CanDelete(const TArray<UObject*>& Objects, FText& E
 		bHasOwner |= Cast<URPGPrimaryAsset>(Object) != nullptr;
 	}
 	if (!bHasOwner) { return true; }
+	if (!FRPGIdMigrationSave::CheckReady(Error)) { return false; }
 	FRPGReleaseHistory History;
 	if (!ReadHistory(History, Error)) { return false; }
 	for (UObject* Object : Objects)
@@ -496,6 +500,7 @@ bool FRPGReleaseSealService::Run(ERPGReleaseSealAction Action, const FString& Re
 bool FRPGReleaseSealService::Run(ERPGReleaseSealAction Action, const FString& ReleaseId, const FString& SaveVersion,
 	TConstArrayView<FRPGIdRedirect> Redirects, FText& Message)
 {
+	if (Action != ERPGReleaseSealAction::Abort && !FRPGIdMigrationSave::CheckReady(Message)) { return false; }
 	if (!IsInGameThread() || !GEditor || GEditor->PlayWorld || GIsPlayInEditorWorld || IsRunningCookCommandlet() || bSealing)
 	{
 		return Fail(Message, TEXT("Seal is unavailable during play, cook or another Seal operation."));

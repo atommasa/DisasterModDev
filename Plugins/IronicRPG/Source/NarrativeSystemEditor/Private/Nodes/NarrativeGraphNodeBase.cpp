@@ -2,6 +2,11 @@
 
 
 #include "Nodes/NarrativeGraphNodeBase.h"
+#include "NarrativeEditorUtils.h"
+#include "Narrative/NarrativeNodeEvents.h"
+#include "EdGraphSchema_K2.h"
+#include "UObject/UnrealType.h"
+#include "EdGraph/EdGraphNode.h"
 
 FName UNarrativeGraphNodeBase::PinNane(TEXT("NarrativePin"));
 
@@ -18,10 +23,8 @@ UEdGraphPin* UNarrativeGraphNodeBase::CreateRPGGraphPin(EEdGraphPinDirection Dir
 
 void UNarrativeGraphNodeBase::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
 {
-	FToolMenuSection& Section = Menu->AddSection(TEXT("SectionName"), FText::FromString(TEXT("Narratvie Node Actions")));
-
-	UNarrativeGraphNodeBase* NodePtr = (UNarrativeGraphNodeBase*)this;
-
+	Super::GetNodeContextMenuActions(Menu, Context);
+	FNarrativeEditorUtils::AddNodePreviewMenu(Menu, const_cast<UNarrativeGraphNodeBase*>(this), Context && Context->bIsDebugging);
 }
 
 void UNarrativeGraphNodeBase::PinConnectionListChanged(UEdGraphPin* Pin)
@@ -82,3 +85,29 @@ void UNarrativeGraphNodeBase::DestroyNode()
 	Super::DestroyNode();
 }
 
+
+
+ECallableBindingType UNarrativeGraphNodeBase::GetCallableBindingType() const
+{
+ return UNarrativeNodeEventSignatures::Find(GetNarrativeNodeInfo()) ? ECallableBindingType::CBT_Event : ECallableBindingType::CBT_None;
+}
+
+void UNarrativeGraphNodeBase::CreateCallableBindingParameterPins(UK2Node_EditablePinBase* InNode)
+{
+ if (const auto* Signature = UNarrativeNodeEventSignatures::Find(GetNarrativeNodeInfo()))
+ {
+  for (TFieldIterator<FProperty> It(Signature); It && It->HasAnyPropertyFlags(CPF_Parm); ++It)
+  {
+   FEdGraphPinType Type;
+   if (GetDefault<UEdGraphSchema_K2>()->ConvertPropertyToPinType(*It, Type))
+   { FNarrativeEditorUtils::CreateUserDefinedPinFor(InNode, It->GetFName(), Type, EGPD_Output); }
+  }
+ }
+}
+
+FText UNarrativeGraphNodeBase::CreateCallableBindingComment() const
+{
+ const auto* Signature = UNarrativeNodeEventSignatures::Find(GetNarrativeNodeInfo());
+ if (!Signature) { return Super::CreateCallableBindingComment(); }
+ return Signature->GetToolTipText();
+}

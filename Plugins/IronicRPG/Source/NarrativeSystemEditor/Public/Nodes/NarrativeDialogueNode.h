@@ -23,6 +23,9 @@ public: // UEdGraphNode interface
 	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 	virtual void AllocateDefaultPins() override;
 
+public:
+	bool SetSpeaker(FGuid SpeakerGuid);
+
 public: // UNarrativeGraphNodeBase interface
 	virtual ECallableBindingType GetCallableBindingType() const override { return ECallableBindingType::CBT_Event; }
 	
@@ -45,8 +48,6 @@ public:
 	{
 		GraphNode = InNode;
 		SetCursor(EMouseCursor::CardinalCross);
-
-		TitleColor = FColor::Purple;
 
 		UpdateGraphNode();
 	}

@@ -4,8 +4,13 @@
 
 #include "CoreMinimal.h"
 #include "Assets/RPGPrimaryAssetCustomization.h"
+#include "Assets/EquipmentAuthoring.h"
 
 #include "Characters/CharacterAsset.h"
+#include "Characters/CharacterAppearanceAsset.h"
+#include "Characters/BaseCharacter.h"
+#include "Characters/Components/CharacterAppearanceComponent.h"
+#include "Engine/World.h"
 #include "Characters/Profiles/EnemyProfile.h"
 
 #include "SEditorViewport.h"
@@ -25,19 +30,63 @@ public:
 		PreviewScene = MakeShareable(new FAdvancedPreviewScene(FPreviewScene::ConstructionValues()));
 
 		SEditorViewport::Construct(SEditorViewport::FArguments());
+		FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &SCapsuleEditorViewport::OnPreviewPropertyChanged);
+		FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &SCapsuleEditorViewport::OnPreviewTransacted);
 	}
 
-	void SetPreviewMesh(USkeletalMesh* InMesh)
+	virtual ~SCapsuleEditorViewport() override
 	{
-		if (!PreviewSkeletalMeshComp)
-		{
-			PreviewSkeletalMeshComp = NewObject<USkeletalMeshComponent>();
-			PreviewScene->AddComponent(PreviewSkeletalMeshComp, FTransform::Identity);
-		}
+		FCoreUObjectDelegates::OnObjectPropertyChanged.RemoveAll(this);
+		FCoreUObjectDelegates::OnObjectTransacted.RemoveAll(this);
+		if (PreviewCharacter.IsValid()) { PreviewCharacter->Destroy(); }
+	}
 
-		PreviewSkeletalMeshComp->SetSkeletalMesh(InMesh);
-		PreviewSkeletalMeshComp->SetRelativeLocation(FVector::ZeroVector);
-		PreviewSkeletalMeshComp->SetRelativeRotation(FRotator::ZeroRotator);
+	void SetCharacterAsset(UCharacterAsset* Asset)
+	{
+		Definition = Asset;
+		RebuildPreview();
+	}
+
+	virtual void Tick(const FGeometry& Geometry, double Time, float DeltaTime) override
+	{
+		SEditorViewport::Tick(Geometry, Time, DeltaTime);
+		if (bPreviewDirty) { RebuildPreview(); }
+	}
+
+	void RebuildPreview()
+	{
+		bPreviewDirty = false;
+		UCharacterAsset* Asset = Definition.Get();
+		if (!Asset) { return; }
+		if (!PreviewCharacter.IsValid())
+		{
+			FActorSpawnParameters Spawn;
+			Spawn.ObjectFlags = RF_Transient;
+			PreviewCharacter = PreviewScene->GetWorld()->SpawnActor<ABaseCharacter>(Spawn);
+		}
+		ABaseCharacter* Character = PreviewCharacter.Get();
+		if (!Character) { return; }
+		PreviewSkeletalMeshComp = Character->GetMesh();
+		Character->SetActorLocation(FVector(0.f, 0.f, Asset->GetDefaultCapsuleHalfHeight()));
+		SetCapsuleSize(Asset->GetDefaultCapsuleHalfHeight(), Asset->GetDefaultCapsuleRadius());
+		FTransform Base = CastChecked<USkeletalMeshComponent>(PreviewSkeletalMeshComp->GetArchetype())->GetRelativeTransform();
+		Base.SetLocation(FVector(0.f, 0.f, -Asset->GetDefaultCapsuleHalfHeight()));
+		Character->AppearanceComponent->SetVisualBaseTransform(Base);
+		Character->AppearanceComponent->RestoreLegacyAppearance(nullptr);
+		if (Asset->GetModelMode() == ECharacterModelMode::SkeletalMesh)
+		{
+			Character->AppearanceComponent->RestoreLegacyAppearance(Asset->GetDefaultData().CharacterMesh.Get());
+			return;
+		}
+		UCharacterAppearanceAsset* Appearance = Asset->GetDefaultAppearance().LoadSynchronous();
+		if (!Appearance) { return; }
+		const FRPGId ExpectedId = Asset->GetDefaultAppearanceId();
+		if (ExpectedId.IsValid() && Appearance->GetId() != ExpectedId) { return; }
+		TArray<FSoftObjectPath> Paths;
+		Appearance->GatherResourcePaths(Paths);
+		for (const FSoftObjectPath& Path : Paths) { Path.TryLoad(); }
+		FString Error;
+		Character->AppearanceComponent->ApplyLoadedAppearance(Appearance, Error);
 	}
 
 	void SetCapsuleSize(float HalfHeight, float Radius)
@@ -55,6 +104,8 @@ public:
 		PreviewCapsule->SetWorldLocation(FVector(0.f, 0.f, HalfHeight));
 	}
 
+	USkeletalMeshComponent* GetPreviewMeshComponent() const { return PreviewSkeletalMeshComp; }
+
 protected:
 	virtual TSharedRef<FEditorViewportClient> MakeEditorViewportClient() override
 	{
@@ -68,6 +119,15 @@ protected:
 	}
 
 private:
+	void OnPreviewPropertyChanged(UObject* Object, FPropertyChangedEvent&) { MarkPreviewDirty(Object); }
+	void OnPreviewTransacted(UObject* Object, const FTransactionObjectEvent&) { MarkPreviewDirty(Object); }
+	void MarkPreviewDirty(UObject* Object)
+	{
+		if (Object == Definition.Get() || (Definition.IsValid() && Object == Definition->GetDefaultAppearance().Get())) { bPreviewDirty = true; }
+	}
+	TWeakObjectPtr<UCharacterAsset> Definition;
+	TWeakObjectPtr<ABaseCharacter> PreviewCharacter;
+	bool bPreviewDirty = false;
 	TSharedPtr<FEditorViewportClient> ViewportClient;
 	TSharedPtr<class FAdvancedPreviewScene> PreviewScene;
 
@@ -87,6 +147,10 @@ protected:
 	virtual void CustomizeDetails(IDetailLayoutBuilder& DetailBuilder) override
 	{
 		FRPGPrimaryAssetCustomization<UCharacterAsset>::CustomizeDetails(DetailBuilder);
+		// Hide the default row before the nested DefaultData customization reparents this property.
+		DetailBuilder.HideProperty(TEXT("ModelMode"), UCharacterAsset::StaticClass());
+		DetailBuilder.HideProperty(TEXT("DefaultAppearanceId"), UCharacterAsset::StaticClass());
+		EquipmentAuthoring::CustomizeCharacter(DetailBuilder);
 
 		IDetailCategoryBuilder& CapsuleCategory = DetailBuilder.EditCategory("Capsule");
 
@@ -96,9 +160,7 @@ protected:
 				SAssignNew(CapsuleViewport, SCapsuleEditorViewport)
 			];
 
-		USkeletalMesh* Mesh = CurrtentObject->GetDefaultData().CharacterMesh;
-		CapsuleViewport->SetPreviewMesh(Mesh);
-		CapsuleViewport->SetCapsuleSize(CurrtentObject->GetDefaultCapsuleHalfHeight(), CurrtentObject->GetDefaultCapsuleRadius());
+		CapsuleViewport->SetCharacterAsset(CurrtentObject.Get());
 
 		DetailBuilder.SortCategories([](const TMap<FName, IDetailCategoryBuilder*>& Categories)
 			{
@@ -139,8 +201,7 @@ protected:
 			CurrtentObject->GetDefaultCapsuleRadius()
 		);
 
-		USkeletalMesh* Mesh = CurrtentObject->GetDefaultData().CharacterMesh;
-		CapsuleViewport->SetPreviewMesh(Mesh);
+		CapsuleViewport->SetCharacterAsset(CurrtentObject.Get());
 	}
 
 private:

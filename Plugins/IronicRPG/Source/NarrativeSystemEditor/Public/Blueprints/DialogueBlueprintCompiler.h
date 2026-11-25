@@ -18,6 +18,7 @@ public:
     {}
 
     virtual void PreCompile() override;
+    virtual void CopyTermDefaultsToDefaultObject(UObject* DefaultObject) override;
 
 protected:
     bool EvaluateDialogueCycle(const TSet<UEdGraphNode*>& CycleNodes) const;
@@ -25,6 +26,8 @@ protected:
 
     void ValidateVariableParsingFunctionFullyMatch(const TSet<FName>& VariableNames) const;
 
+private:
+    TArray<const UEdGraphNode*> SequenceNodesToValidate;
 };
 
 /**

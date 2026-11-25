@@ -8,8 +8,6 @@
 #include "PropertyCustomizationHelpers.h"
 #include "DataTypes/RPGId.h"
 
-class URPGPrimaryAsset;
-
 struct FRPGIdGraphPinFactory : public FGraphPanelPinFactory
 {
 public:
@@ -30,21 +28,13 @@ protected:
 private:
 	TSharedRef<SWidget> CreatePropertyEntryBox();
 
-	void InitLimitedType();
-	void UpdatePropertyEntryBox();
-
 	FRPGId GetCurrentRPGId() const;
 	void SetCurrentRPGId(const FRPGId& NewValue);
 	void UpdatePinValue(const FAssetData& SelectedAsset);
 
 	FString GetObjectPath() const;
+	FName GetLimitedType() const;
 
 private:
-	UEdGraphPin* IdPin;
-
-	TSharedPtr<class SRPGIdAssetPicker> PropertyEntryBox;
-
-	TWeakObjectPtr<URPGPrimaryAsset> Asset;
-
-	FName LimitedType = NAME_None;
+	UEdGraphPin* IdPin = nullptr;
 };

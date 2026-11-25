@@ -8,9 +8,16 @@
 #include "TimerManager.h"
 
 #include "Widgets/WidgetBase.h"
+#include "Components/UIControlComponent.h"
 
 void ULoadingScreenSubsystem::StartLoadingScreen(bool bManualStop)
 {
+	if (bShuttingDown) { return; }
+	++PresentationGeneration;
+	PresentationRetains.Reset();
+	FTSTicker::RemoveTicker(PresentationRetainTicker);
+	PresentationRetainTicker.Reset();
+	if (!bIsLoading) { RemovePresentation(); }
 	UE_LOG(
 		LogTemp,
 		Display,
@@ -129,21 +136,12 @@ void ULoadingScreenSubsystem::EndLoadingScreen()
 		return;
 	}
 
-	UE_LOG(LogTemp, Display, TEXT("[LoadingScreen] Ending loading screen."));
+	UE_LOG(LogTemp, Display, TEXT("[LoadingScreen] Loading work finished; preparing presentation handoff."));
 
 	ClearMinimumDisplayTicker();
 
-	if (UGameViewportClient* ViewportClient = GetGameInstance()->GetGameViewportClient())
-	{
-		if (LoadingScreenViewportContent.IsValid())
-		{
-			ViewportClient->RemoveViewportWidgetContent(LoadingScreenViewportContent.ToSharedRef());
-		}
-	}
-
-	LoadingScreenViewportContent.Reset();
-	LoadingScreenWidget.Reset();
-
+	const uint64 CompletedGeneration = PresentationGeneration;
+	++StopNotificationDepth;
 	bIsLoading = false;
 	bCanStopLoading = true;
 	bRequestedStop = false;
@@ -161,7 +159,92 @@ void ULoadingScreenSubsystem::EndLoadingScreen()
 		Display,
 		TEXT("[LoadingScreen] Broadcasting OnLoadingScreenStop."));
 
-	OnLoadingScreenStop.Broadcast();
+	if (CompletedGeneration == PresentationGeneration && !bIsLoading)
+	{
+		UpdatePresentationInput();
+		if (CompletedGeneration == PresentationGeneration && !bIsLoading) { OnLoadingScreenStop.Broadcast(); }
+	}
+	--StopNotificationDepth;
+	RefreshRetainedPresentation();
+}
+
+FSimpleDelegate ULoadingScreenSubsystem::RetainLoadingPresentation(UObject* Owner)
+{
+	if (bShuttingDown || !IsValid(Owner) || !IsPresentationVisible() || Owner->GetWorld() != GetWorld()) { return {}; }
+	const FGuid Id = FGuid::NewGuid();
+	PresentationRetains.Add(Id, Owner);
+	if (!PresentationRetainTicker.IsValid())
+	{
+		PresentationRetainTicker = FTSTicker::GetCoreTicker().AddTicker(
+			FTickerDelegate::CreateUObject(this, &ULoadingScreenSubsystem::TickPresentationRetains));
+	}
+	UpdatePresentationInput();
+	return FSimpleDelegate::CreateUObject(this, &ULoadingScreenSubsystem::ReleaseLoadingPresentation, Id);
+}
+
+void ULoadingScreenSubsystem::ReleaseLoadingPresentation(FGuid RetainId)
+{
+	if (!PresentationRetains.Remove(RetainId)) { return; }
+	RefreshRetainedPresentation();
+}
+
+void ULoadingScreenSubsystem::UpdatePresentationInput()
+{
+	if (bIsLoading || PresentationRetains.IsEmpty() || PresentationUI.IsValid()) { return; }
+	auto* Player = UGameplayStatics::GetPlayerController(this, 0);
+	auto* UI = Player ? Player->FindComponentByClass<UUIControlComponent>() : nullptr;
+	if (UI)
+	{
+		PresentationUI = UI;
+		if (!UI->RequestUIControl(this)) { PresentationUI.Reset(); }
+	}
+}
+
+void ULoadingScreenSubsystem::RefreshRetainedPresentation()
+{
+	if (PresentationRetains.IsEmpty())
+	{
+		FTSTicker::RemoveTicker(PresentationRetainTicker);
+		PresentationRetainTicker.Reset();
+		if (!bIsLoading && StopNotificationDepth == 0) { RemovePresentation(); }
+	}
+}
+
+void ULoadingScreenSubsystem::RemovePresentation()
+{
+	const auto Content = MoveTemp(LoadingScreenViewportContent);
+	LoadingScreenWidget.Reset();
+	const auto UI = PresentationUI;
+	PresentationUI.Reset();
+	if (Content.IsValid())
+	{
+		if (auto* Viewport = GetGameInstance()->GetGameViewportClient()) { Viewport->RemoveViewportWidgetContent(Content.ToSharedRef()); }
+		UE_LOG(LogTemp, Display, TEXT("[LoadingScreen] Presentation cover removed."));
+	}
+	if (UI.IsValid()) { UI->ReleaseUIControl(this); }
+}
+
+bool ULoadingScreenSubsystem::TickPresentationRetains(float)
+{
+	for (auto It = PresentationRetains.CreateIterator(); It; ++It)
+	{
+		const auto* Actor = Cast<AActor>(It.Value().Get());
+		if (!It.Value().IsValid() || (Actor && Actor->IsActorBeingDestroyed()) || It.Value()->GetWorld() != GetWorld()) { It.RemoveCurrent(); }
+	}
+	RefreshRetainedPresentation();
+	return !PresentationRetains.IsEmpty();
+}
+
+void ULoadingScreenSubsystem::Deinitialize()
+{
+	bShuttingDown = true;
+	bIsLoading = false;
+	PresentationRetains.Reset();
+	ClearMinimumDisplayTicker();
+	FTSTicker::RemoveTicker(PresentationRetainTicker);
+	PresentationRetainTicker.Reset();
+	RemovePresentation();
+	Super::Deinitialize();
 }
 
 void ULoadingScreenSubsystem::TryEndLoadingScreen()

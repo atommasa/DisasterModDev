@@ -43,6 +43,12 @@ public:
     UPROPERTY(BlueprintReadOnly)
     bool bClampedToEdge = false;
 
+    UPROPERTY(BlueprintReadOnly)
+    bool bUsePointRotation = false;
+
+    UPROPERTY(BlueprintReadOnly)
+    float MarkerRotationDegrees = 0.0f;
+
     /** Unit direction from the viewport center. Useful for rotating edge arrows. */
     UPROPERTY(BlueprintReadOnly)
     FVector2D DirectionFromViewCenter = FVector2D::ZeroVector;

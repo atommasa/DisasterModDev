@@ -5,6 +5,7 @@
 #include "GameZoneBindingCoordinator.h"
 #include "Abilities/AbilityAsset.h"
 #include "Characters/CharacterAsset.h"
+#include "Characters/CharacterAppearanceAsset.h"
 #include "Items/ItemAsset.h"
 #include "Levels/GameZoneAsset.h"
 #include "Levels/MapMarkerTypeAsset.h"
@@ -85,14 +86,17 @@ namespace
 
 		virtual FText GetPolicyText() const override
 		{
-			return LOCTEXT("OrdinaryPolicy", "Change / Clear requires an unsealed Id, a clean authored workspace and a complete zero-reference audit. "
-				"Apply changes only this asset in memory and leaves Pending Save. Connected runtime values and old player saves are outside this development guarantee.");
+			return LOCTEXT("OrdinaryPolicy", "Owner-only Change / Clear requires an unsealed Id, a clean authored workspace "
+				"and a complete zero-reference audit. "
+				"Referenced Change can use Apply Rename after a complete certified Preview. Clear still requires zero references. "
+				"Connected runtime values and existing player saves are outside the Development Rename guarantee.");
 		}
 
 		virtual FText DescribeReferencePreflight(bool bBlocked, int32 ManagedCount) const override
 		{
 			return bBlocked
-				? LOCTEXT("OrdinaryReferencesBlocked", "Change / Clear is blocked because stored development references or coverage gaps remain. No asset was changed.")
+				? LOCTEXT("OrdinaryReferencesBlocked", "Owner-only Change / Clear is blocked by references or coverage gaps. "
+					"A valid Change draft may offer certified Apply Rename; referenced Clear remains blocked. No asset was changed.")
 				: LOCTEXT("OrdinaryReferencesClear", "No stored development references were found. Apply will change only this asset in memory and leave Pending Save.");
 		}
 
@@ -217,11 +221,15 @@ FRPGIdClaimResult FRPGIdClaimAdapter::Apply(URPGPrimaryAsset& Owner, const FRPGI
 const FRPGIdClaimAdapter* RPGIdClaimPrivate::FindAdapter(const UClass* OwnerClass)
 {
 	static const FOrdinaryClaimAdapter Ordinary;
+	static const FRPGIdClaimAdapter Blueprint;
+	const auto* Definition = OwnerClass ? Cast<URPGPrimaryAsset>(OwnerClass->GetDefaultObject()) : nullptr;
+	if (Definition && Definition->UsesBlueprintAssets()) { return &Blueprint; }
 	static const FGameZoneClaimAdapter GameZone;
 	// Immutable registrations avoid module startup ordering and accidental broad class fallback.
 	const TPair<const UClass*, const FRPGIdClaimAdapter*> Registrations[] = {
 		{ UItemAsset::StaticClass(), &Ordinary },
 		{ UCharacterAsset::StaticClass(), &Ordinary },
+		{ UCharacterAppearanceAsset::StaticClass(), &Ordinary },
 		{ UAbilityAsset::StaticClass(), &Ordinary },
 		{ UMapMarkerTypeAsset::StaticClass(), &Ordinary },
 		{ UGameZoneAsset::StaticClass(), &GameZone }

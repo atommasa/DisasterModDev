@@ -6,7 +6,7 @@
 
 void URPGAttributeSet::MaxValueChanged(const FGameplayAttribute& CurrentAttribute, float OldMaxValue, float NewMaxValue)
 {
-    if (bIsInitializing)
+    if (bIsInitializing || ResourceAdjustmentSuppression > 0)
     {
         return;
     }
@@ -75,13 +75,18 @@ void URPGAttributeSet::SaveAttributesTo(FCharacterSaveData& OutSaveData) const
 
     for (const FGameplayAttribute& Attribute : Saveables)
     {
-        OutSaveData.Attributes.Add(Attribute, Attribute.GetNumericValue(this));
+        // Base values include permanent changes and resource consumption, but not active modifiers.
+        if (const FGameplayAttributeData* AttributeData = Attribute.GetGameplayAttributeData(this))
+        {
+            OutSaveData.Attributes.Add(Attribute, AttributeData->GetBaseValue());
+        }
     }
 }
 
 void URPGAttributeSet::LoadAttributesFrom(const FCharacterSaveData& InSaveData)
 {
-    bIsInitializing = true;
+    TGuardValue<bool> InitializationGuard(bIsInitializing, true);
+    UAbilitySystemComponent* ASC = Cast<AActor>(GetOuter()) ? GetOwningAbilitySystemComponent() : nullptr;
 
     TSet<FGameplayAttribute> Saveables;
     GetSaveableAttributes(Saveables);
@@ -99,15 +104,7 @@ void URPGAttributeSet::LoadAttributesFrom(const FCharacterSaveData& InSaveData)
             continue;
         }
 
-        FProperty* Property = Attribute.GetUProperty();
-        FStructProperty* StructProperty = CastField<FStructProperty>(Property);
-
-        if (!StructProperty || StructProperty->Struct != FGameplayAttributeData::StaticStruct())
-        {
-            continue;
-        }
-
-        FGameplayAttributeData* AttributeData = StructProperty->ContainerPtrToValuePtr<FGameplayAttributeData>(this);
+        FGameplayAttributeData* AttributeData = Attribute.GetGameplayAttributeData(this);
 
         if (!AttributeData)
         {
@@ -116,8 +113,16 @@ void URPGAttributeSet::LoadAttributesFrom(const FCharacterSaveData& InSaveData)
 
         const float SavedValue = *SavedValuePtr;
 
-        AttributeData->SetBaseValue(SavedValue);
-        AttributeData->SetCurrentValue(SavedValue);
+        if (ASC && ASC->GetAttributeSet(Attribute.GetAttributeSetClass()) == this)
+        {
+            // Re-evaluate existing modifiers against the restored base instead of bypassing GAS aggregation.
+            ASC->SetNumericAttributeBase(Attribute, SavedValue);
+        }
+        else
+        {
+            AttributeData->SetBaseValue(SavedValue);
+            AttributeData->SetCurrentValue(SavedValue);
+        }
 
         UE_LOG(LogTemp, Display,
             TEXT("[LoadAttributesFrom] %s Base=%f Current=%f"),
@@ -127,7 +132,6 @@ void URPGAttributeSet::LoadAttributesFrom(const FCharacterSaveData& InSaveData)
         );
     }
 
-    bIsInitializing = false;
 }
 
 bool URPGAttributeSet::HasMaxClampAttribute(const UAbilitySystemComponent* ASC, const FGameplayAttribute& Attribute, float& OutMaxValue)
@@ -155,6 +159,53 @@ bool URPGAttributeSet::HasMaxClampAttribute(const UAbilitySystemComponent* ASC, 
 FGameplayAttribute URPGAttributeSet::GetMaxClampAttributeFor(const FGameplayAttribute& Attribute)
 {
     UClass* AttributeSetClass = Attribute.GetAttributeSetClass();
+	return AttributeSetClass && AttributeSetClass->IsChildOf(URPGAttributeSet::StaticClass())
+		? AttributeSetClass->GetDefaultObject<URPGAttributeSet>()->GetMaxClampAttribute(Attribute) : FGameplayAttribute();
+}
 
-    return AttributeSetClass->GetDefaultObject<URPGAttributeSet>()->GetMaxClampAttribute(Attribute);
+FRPGAttributeRestoreScope::FRPGAttributeRestoreScope(UAbilitySystemComponent* ASC)
+{
+	if (!ASC) { return; }
+	for (UAttributeSet* Set : ASC->GetSpawnedAttributes())
+	{
+		if (auto* RPGSet = Cast<URPGAttributeSet>(Set))
+		{
+			++RPGSet->ResourceAdjustmentSuppression;
+			Sets.Add(RPGSet);
+		}
+	}
+}
+
+FRPGAttributeRestoreScope::~FRPGAttributeRestoreScope()
+{
+	for (const auto& Set : Sets) { if (Set.IsValid()) { --Set->ResourceAdjustmentSuppression; } }
+}
+
+void URPGAttributeSet::ClampRestoredResources(UAbilitySystemComponent* ASC)
+{
+	if (!ASC) { return; }
+	FRPGAttributeRestoreScope Guard(ASC);
+	for (const UAttributeSet* Set : ASC->GetSpawnedAttributes())
+	{
+		const auto* RPGSet = Cast<URPGAttributeSet>(Set);
+		if (!RPGSet) { continue; }
+		for (TFieldIterator<FProperty> It(Set->GetClass()); It; ++It)
+		{
+			if (!FGameplayAttribute::IsGameplayAttributeDataProperty(*It)) { continue; }
+			const FGameplayAttribute Resource(*It);
+			if (!RPGSet->IsResourceAttribute(Resource)) { continue; }
+			const FGameplayAttribute Limit = RPGSet->GetMaxClampAttribute(Resource);
+			if (!Limit.IsValid() || !ASC->HasAttributeSetForAttribute(Limit)) { continue; }
+			const float Maximum = FMath::Max(0.f, ASC->GetNumericAttribute(Limit));
+			const float Base = ASC->GetNumericAttributeBase(Resource);
+			const float Clamped = FMath::Clamp(Base, 0.f, Maximum);
+			if (Base != Clamped) { ASC->SetNumericAttributeBase(Resource, Clamped); }
+		}
+	}
+}
+
+void URPGAttributeSet::PostAttributeBaseChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) const
+{
+	Super::PostAttributeBaseChange(Attribute, OldValue, NewValue);
+	if (OldValue != NewValue) { OnAttributeBaseChanged.Broadcast(Attribute); }
 }

@@ -6,12 +6,16 @@
 #include "DetailWidgetRow.h"
 #include "IDetailGroup.h"
 #include "IDetailChildrenBuilder.h"
+#include "DetailCategoryBuilder.h"
+#include "DetailLayoutBuilder.h"
+#include "IPropertyUtilities.h"
 
 #include "Widgets/Input/SNumericEntryBox.h"
 
 #include "RPGSettings.h"
 
 #include "Characters/CharacterDataTypes.h"
+#include "Characters/CharacterAsset.h"
 #include "Assets/RPGAssetManager.h"
 #include "Abilities/AbilityAsset.h"
 
@@ -39,6 +43,23 @@ void FCharacterSaveDataCustomization::CustomizeHeader(TSharedRef<IPropertyHandle
 
 void FCharacterSaveDataCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
+	TArray<UObject*> CharacterOwners;
+	PropertyHandle->GetOuterObjects(CharacterOwners);
+	const bool bCharacterDefaults = PropertyHandle->GetProperty()->GetFName() == TEXT("DefaultData") && !CharacterOwners.IsEmpty()
+		&& !CharacterOwners.ContainsByPredicate([](const UObject* Owner) { return !Owner || !Owner->IsA<UCharacterAsset>(); });
+	if (bCharacterDefaults)
+	{
+		// Reparent the existing definition property without putting a definition reference into saved instance state.
+		IDetailLayoutBuilder& Layout = ChildBuilder.GetParentCategory().GetParentLayout();
+		const TSharedRef<IPropertyHandle> Mode = Layout.GetProperty(TEXT("ModelMode"), UCharacterAsset::StaticClass());
+		ChildBuilder.AddProperty(Mode);
+		const TSharedPtr<IPropertyUtilities> Utilities = CustomizationUtils.GetPropertyUtilities();
+		Mode->SetOnPropertyValueChanged(FSimpleDelegate::CreateLambda([Utilities]() { if (Utilities) { Utilities->RequestForceRefresh(); } }));
+		if (CastChecked<UCharacterAsset>(CharacterOwners[0])->GetModelMode() == ECharacterModelMode::Appearance)
+		{
+			ChildBuilder.AddProperty(Layout.GetProperty(TEXT("DefaultAppearanceId"), UCharacterAsset::StaticClass()));
+		}
+	}
     uint32 NumChildren;
     PropertyHandle->GetNumChildren(NumChildren);
     for (uint32 i = 0; i < NumChildren; ++i)
@@ -46,9 +67,25 @@ void FCharacterSaveDataCustomization::CustomizeChildren(TSharedRef<IPropertyHand
         TSharedPtr<IPropertyHandle> ChildHandle = PropertyHandle->GetChildHandle(i);
         if (ChildHandle.IsValid())
         {
+			if (bCharacterDefaults && ChildHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(FCharacterSaveData, CharacterMesh))
+			{
+				if (CastChecked<UCharacterAsset>(CharacterOwners[0])->GetModelMode() == ECharacterModelMode::Appearance) { continue; }
+			}
+			if (ChildHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(FCharacterSaveData, AppearanceId))
+			{
+				TArray<UObject*> Owners;
+				PropertyHandle->GetOuterObjects(Owners);
+				if (!Owners.IsEmpty() && Owners[0]->IsA<UCharacterAsset>()) { continue; }
+			}
             if (ChildHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(FCharacterSaveData, LearnedAbilities))
             {
 				LearnedAbilitiesHandle = ChildHandle;
+                TArray<UObject*> Owners;
+                PropertyHandle->GetOuterObjects(Owners);
+                if (!Owners.IsEmpty() && Owners[0]->IsA<UCharacterAsset>())
+                {
+                    ChildHandle->SetPropertyDisplayName(NSLOCTEXT("CharacterAbilities", "InitialLearned", "Initial Learned Abilities"));
+                }
             }
             else if (ChildHandle->GetProperty()->GetFName() == GET_MEMBER_NAME_CHECKED(FCharacterSaveData, Attributes))
             {

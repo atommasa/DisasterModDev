@@ -27,6 +27,9 @@ public: // URPGGraphNodeBase interfaces
 	virtual FName GetCustomEventGraphName() const override { return UDialogueBlueprint::DialogueEventGraphName; }
 
 	virtual FName CreateCallableBindingName() const override;
+ virtual ECallableBindingType GetCallableBindingType() const override;
+ virtual void CreateCallableBindingParameterPins(UK2Node_EditablePinBase* InNode) override;
+ virtual FText CreateCallableBindingComment() const override;
 
 public: // Menu Entry
 	virtual void DestroyNode() override;

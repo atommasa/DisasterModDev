@@ -22,8 +22,9 @@ struct SAVESYSTEM_API FRPGSaveGameMetadata
     UPROPERTY(BlueprintReadOnly)
 	FString SaveSlotName;
 
+    // Keep defaults stable for delta serialization; UpdateMetaData sets the actual save time.
     UPROPERTY(BlueprintReadOnly)
-    FDateTime SaveTime = FDateTime::Now();
+    FDateTime SaveTime = FDateTime::MinValue();
 
     UPROPERTY(BlueprintReadOnly)
 	FTimespan PlayTime = FTimespan::Zero();

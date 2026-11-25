@@ -21,6 +21,9 @@ public:
 	UFUNCTION(BlueprintCallable)
 	virtual void CameraZoom(float Scale);
 
+	void ResetGameplayCamera(class APlayerController& Controller);
+
+public:
 	UPROPERTY(BlueprintReadWrite, Category = "Camera")
 	FVector CurrentEndLocation = FVector::ZeroVector;
 

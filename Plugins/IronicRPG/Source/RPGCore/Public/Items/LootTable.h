@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "DataTypes/RPGId.h"
+#include "GameplayTagContainer.h"
 #include "LootTable.generated.h"
 
 /**
@@ -18,6 +19,11 @@ public:
 	// Item ID to be looted
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(IdType = "Item"))
 	FRPGId ItemId;
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Item")
+	FGameplayTag InteractionTag;
+
+	bool ValidateItem(const class UItemAsset* Item, FString& Diagnostic) const;
 	
 	// Amount of the item to be looted
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, meta=(ClampMin = "1"))

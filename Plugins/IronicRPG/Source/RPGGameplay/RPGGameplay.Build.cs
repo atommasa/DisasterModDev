@@ -7,6 +7,8 @@ public class RPGGameplay : ModuleRules
 	public RPGGameplay(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Keep file-local helpers isolated from other translation units.
+		bUseUnity = false;
 		
 		PublicIncludePaths.AddRange(
 			new string[] {

@@ -14,6 +14,9 @@ class SAVESYSTEM_API URPGSaveGame : public USaveGame
 	GENERATED_BODY()
 	
 public:
+	virtual void Serialize(FArchive& Ar) override;
+
+public:
 	// Zero is the legacy baseline so a slot serialized before this property existed
 	// remains distinguishable from saves explicitly written at Current.
 	UPROPERTY(SaveGame)
@@ -22,4 +25,6 @@ public:
 	UPROPERTY(SaveGame)
 	TMap<FName, FInstancedStruct> SaveModules;
 
+	UPROPERTY(SaveGame)
+	TMap<FName, FInstancedStruct> SaveExtensions;
 };

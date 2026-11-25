@@ -7,6 +7,12 @@
 #include "Assets/RPGReleaseManifest.h"
 #include "DataTypes/RPGIdMigration.h"
 #include "Misc/AutomationTest.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Settings/SaveSystemSettings.h"
+#include "Kismet/GameplayStatics.h"
+#include "UObject/StrongObjectPtr.h"
 #include "SaveGame/RPGSaveGame.h"
 #include "SaveGame/RPGSaveGameMigration.h"
 
@@ -29,6 +35,7 @@ bool FRPGSaveGameMigrationTraversesModuleValuesTest::RunTest(const FString& Para
 	Module.Nested.IdMap.Add(FRPGId(TEXT("i0100")), FRPGId(TEXT("i0100")));
 	Module.NestedInstance = FInstancedStruct::Make<FRPGSaveGameMigrationNestedTestData>(Module.Nested);
 	SaveGame->SaveModules.Add(TEXT("Test"), FInstancedStruct::Make<FRPGSaveGameMigrationTestModule>(Module));
+	SaveGame->SaveExtensions.Add(TEXT("TestExtension"), Module.NestedInstance);
 
 	const TArray<FRPGIdMigrationStep> Steps = {
 		FRPGIdMigrationStep(0, 1, { FRPGIdRedirect(FRPGId(TEXT("i0100")), FRPGId(TEXT("i0101"))) })
@@ -47,6 +54,8 @@ bool FRPGSaveGameMigrationTraversesModuleValuesTest::RunTest(const FString& Para
 	TestEqual(TEXT("A map value migrates"), Migrated.Nested.IdMap.FindChecked(FRPGId(TEXT("i0101"))).Id, FName(TEXT("i0101")));
 	TestEqual(TEXT("A nested instanced struct migrates"),
 		Migrated.NestedInstance.Get<FRPGSaveGameMigrationNestedTestData>().DirectId.Id, FName(TEXT("i0101")));
+	TestEqual(TEXT("An extension payload migrates"),
+		SaveGame->SaveExtensions.FindChecked(TEXT("TestExtension")).Get<FRPGSaveGameMigrationNestedTestData>().DirectId.Id, FName(TEXT("i0101")));
 	return true;
 }
 
@@ -188,6 +197,110 @@ bool FRPGSaveGameMigrationSucceedsBeforeProviderDispatchTest::RunTest(const FStr
 
 	TestEqual(TEXT("The envelope reaches current before provider dispatch"), LegacySave->SaveDataVersion, Catalog.CurrentVersion);
 	TestEqual(TEXT("A successful migration dispatches each provider once"), Provider->LoadCallCount, 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGSaveMigrationFixtureIsolationTest, "IronicRPG.SaveSystem.Migration.FixtureSubsystemIsolation",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FRPGSaveMigrationFixtureIsolationTest::RunTest(const FString&)
+{
+	auto* Settings = GetMutableDefault<USaveSystemSettings>();
+	TGuardValue<FString> Prefix(Settings->SaveSlotPrefix,
+		FString(TEXT("SaveFixtureIsolation_")) + FGuid::NewGuid().ToString() + TEXT("."));
+	TStrongObjectPtr<UGameInstance> Instance(NewObject<UGameInstance>(GEngine));
+	Instance->InitializeStandalone();
+	TestNull(TEXT("Normal GameInstance must not auto-create the incomplete migration test provider"),
+		Instance->GetSubsystem<URPGSaveGameMigrationTestProvider>());
+	TestNull(TEXT("Normal GameInstance must not auto-create the migration test save subsystem"),
+		Instance->GetSubsystem<URPGSaveGameMigrationTestSubsystem>());
+	UWorld* World = Instance->GetWorld();
+	Instance->Shutdown();
+	if (World) { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); }
+	UGameplayStatics::DeleteGameInSlot(Settings->SaveSlotPrefix + Settings->MetaDataSaveSlotName, 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGSaveLoadReadinessTest, "IronicRPG.SaveSystem.LoadReadiness.ProviderBarrier",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGSaveLoadReadinessTest::RunTest(const FString&)
+{
+	auto* Game = NewObject<UGameInstance>(GEngine);
+	auto* First = NewObject<URPGSaveGameMigrationTestProvider>(Game);
+	auto* Second = NewObject<URPGSaveGameMigrationTestProvider>(Game);
+	auto* Save = NewObject<URPGSaveGameMigrationTestSubsystem>(Game);
+	int32 CompleteCount = 0;
+	int32 FailureCount = 0;
+	Save->OnSaveGameLoadCompleted.AddLambda([&CompleteCount] { ++CompleteCount; });
+	Save->OnSaveGameLoadFailed.AddLambda([&FailureCount](const FString&) { ++FailureCount; });
+
+	Save->LoadGame(FString(), false);
+	const uint32 NewGame = Save->GetPendingProviderLoadRequest(First);
+	TestTrue(TEXT("New game has an active request"), NewGame != 0 && Save->IsNewGameLoadRequest(NewGame));
+	TestEqual(TEXT("Both providers share the request"), Save->GetPendingProviderLoadRequest(Second), NewGame);
+	First->LoadCompleteDelegate.Broadcast();
+	TestFalse(TEXT("One provider does not complete the request"), Save->HasCompletedLoadRequest(NewGame));
+	TestEqual(TEXT("No premature completion broadcast"), CompleteCount, 0);
+	Second->LoadCompleteDelegate.Broadcast();
+	TestTrue(TEXT("The last provider completes the request"), Save->HasCompletedLoadRequest(NewGame));
+	TestEqual(TEXT("One completion broadcast"), CompleteCount, 1);
+
+	Save->DispatchLoadedSaveForTest(*NewObject<URPGSaveGame>());
+	const uint32 LoadSave = Save->GetPendingProviderLoadRequest(First);
+	TestTrue(TEXT("A save-slot load has a distinct request"), LoadSave != 0 && LoadSave != NewGame);
+	TestFalse(TEXT("A save-slot load without zone data is still a save load"), Save->IsNewGameLoadRequest(LoadSave));
+	TestFalse(TEXT("The prior completion no longer satisfies the gate"), Save->HasCompletedLoadRequest(NewGame));
+	Save->ReportProviderLoadFailed(First, LoadSave, TEXT("Destination failed"));
+	First->LoadCompleteDelegate.Broadcast();
+	Second->LoadCompleteDelegate.Broadcast();
+	TestEqual(TEXT("Provider failure is reported once"), FailureCount, 1);
+	TestEqual(TEXT("Late provider callbacks cannot complete a failed request"), CompleteCount, 1);
+	TestFalse(TEXT("The failed request cannot release a pending arrival"), Save->IsCurrentLoadRequest(LoadSave));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGSaveExtensionTest, "IronicRPG.SaveSystem.Extensions.RoundTripAndProviderBarrier",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGSaveExtensionTest::RunTest(const FString&)
+{
+	const auto* Settings = GetDefault<USaveSystemSettings>();
+	const FString Slot = Settings->SaveSlotPrefix + TEXT("ExtensionTest.") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	auto* Game = NewObject<UGameInstance>(GEngine);
+	auto* Save = NewObject<URPGSaveGameMigrationTestSubsystem>(Game);
+	auto* Provider = NewObject<URPGSaveGameMigrationTestProvider>(Game);
+	const FName Key = TEXT("Test.QuickSlots");
+	const FName StaleKey = TEXT("Test.PriorSlotOnly");
+	FRPGSaveGameMigrationNestedTestData Data;
+	Data.DirectId = FRPGId(TEXT("i0100"));
+	Save->SetSaveExtension(Key, FInstancedStruct::Make<FRPGSaveGameMigrationNestedTestData>(Data));
+	Save->SaveGame(Slot, false);
+	auto* Saved = Cast<URPGSaveGame>(UGameplayStatics::LoadGameFromSlot(Slot, 0));
+	UGameplayStatics::DeleteGameInSlot(Slot, 0);
+	if (!TestNotNull(TEXT("The save round-trips through the real slot"), Saved)) { return false; }
+	TestTrue(TEXT("The typed extension was serialized"), Saved->SaveExtensions.Contains(Key));
+
+	Save->SetSaveExtension(StaleKey, Save->GetSaveExtension(Key));
+	Save->SetSaveExtension(Key, {});
+	Save->DispatchLoadedSaveForTest(*Saved);
+	TestFalse(TEXT("Pending extension data is unpublished"), Save->GetSaveExtension(Key).IsValid());
+	Provider->LoadCompleteDelegate.Broadcast();
+	const auto Restored = Save->GetSaveExtension(Key);
+	const auto* RestoredData = Restored.GetPtr<FRPGSaveGameMigrationNestedTestData>();
+	if (TestNotNull(TEXT("The typed payload is restored"), RestoredData))
+	{
+		TestEqual(TEXT("The payload value round-trips"), RestoredData->DirectId.Id, Data.DirectId.Id);
+	}
+	TestFalse(TEXT("Loading replaces the previous slot's extension entries"), Save->GetSaveExtension(StaleKey).IsValid());
+
+	auto* Legacy = NewObject<URPGSaveGame>();
+	Save->DispatchLoadedSaveForTest(*Legacy);
+	const uint32 RequestId = Save->GetPendingProviderLoadRequest(Provider);
+	Save->ReportProviderLoadFailed(Provider, RequestId, TEXT("Test failure"));
+	TestTrue(TEXT("A failed load leaves the active extension data intact"), Save->GetSaveExtension(Key).IsValid());
+	Save->DispatchLoadedSaveForTest(*Legacy);
+	Provider->LoadCompleteDelegate.Broadcast();
+	TestFalse(TEXT("An older slot without extensions clears prior data"), Save->GetSaveExtension(Key).IsValid());
 	return true;
 }
 

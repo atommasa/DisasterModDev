@@ -7,6 +7,9 @@
 #include "DataTypes/RPGId.h"
 #include "Abilities/GameplayAbility.h"
 #include "AbilityDataTypes.h"
+#include "Abilities/AbilityPreparationTypes.h"
+#include "Targeting/CombatTargetingProfile.h"
+#include "Targeting/AbilityApproachTypes.h"
 #include "Misc/SynchronousTableMaster.h"
 #include "AbilityAsset.generated.h"
 
@@ -27,6 +30,39 @@ public:
 	~UAbilityAsset();
 
 protected:
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="AI|Preparation")
+	FAbilityPreparationSettings PreparationSettings;
+	ASSET_PROP_GETTER(FAbilityPreparationSettings, PreparationSettings)
+
+	// Opt-in combat targeting. Null preserves existing ability behavior.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting")
+	TObjectPtr<UCombatTargetingProfile> TargetingProfile = nullptr;
+	ASSET_PROP_GETTER(TObjectPtr<UCombatTargetingProfile>, TargetingProfile)
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting", meta=(ClampMin="1", Units="cm"))
+	float StartRange = 220.0f;
+	ASSET_PROP_GETTER(float, StartRange)
+
+	// Requires an actor target. Explicit AI requests may target independently from engagement selection.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting")
+	bool bRequiresActionTarget = false;
+	ASSET_PROP_GETTER(bool, bRequiresActionTarget)
+
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting")
+	FAbilityAimAssistSettings AimAssistSettings;
+	ASSET_PROP_GETTER(FAbilityAimAssistSettings, AimAssistSettings)
+
+	// Player-only, ground-based windup movement. Independent from angular assistance.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting")
+	FAbilityApproachAssistSettings ApproachAssistSettings;
+	ASSET_PROP_GETTER(FAbilityApproachAssistSettings, ApproachAssistSettings)
+
+	// Opt-in for genuinely single-target effects; ordinary melee can hit other eligible actors.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Targeting")
+	bool bRestrictHitsToActionTarget = false;
+	ASSET_PROP_GETTER(bool, bRestrictHitsToActionTarget)
+
+	// -----------------------------
 	// -----------------------------
 	//	Gameplay Ability Properties
 	// -----------------------------
@@ -40,6 +76,26 @@ protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ability")
 	TArray<FAbilityEffectSpec> EffectSpecs;
 	ASSET_PROP_GETTER(TArray<FAbilityEffectSpec>, EffectSpecs)
+
+	// Allows this ability to be assigned to an input slot; does not restrict event-driven activation.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ability|Eligibility")
+	bool bCanBeEquipped = true;
+	ASSET_PROP_GETTER(bool, bCanBeEquipped)
+
+	// Allows deliberate AI actions; event-driven death, hit reactions, and other GAS activation remain independent.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI|Eligibility")
+	bool bCanBeUsedByAI = true;
+	ASSET_PROP_GETTER(bool, bCanBeUsedByAI)
+
+	// AI coordination metadata; independent from mana, stamina, and GAS cost effects.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI|Attack Tokens")
+	bool bRequiresAttackToken = true;
+	ASSET_PROP_GETTER(bool, bRequiresAttackToken)
+
+	// Reserved once for the entire activation, including all combo phases.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI|Attack Tokens", meta=(ClampMin="1", EditCondition="bRequiresAttackToken"))
+	int32 AttackTokenCost = 1;
+	ASSET_PROP_GETTER(int32, AttackTokenCost)
 
 	// The default cost specification for the ability.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Cost")

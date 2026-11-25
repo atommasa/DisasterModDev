@@ -116,6 +116,10 @@ protected:
     UWidgetAnimation* ClickAnimation;
 
 private:
+    friend class UNavigationWidget;
+
+    TWeakObjectPtr<class UNavigationWidget> NavigationOwner;
+
     UPROPERTY(Transient)
     FInstancedStruct Context;
 

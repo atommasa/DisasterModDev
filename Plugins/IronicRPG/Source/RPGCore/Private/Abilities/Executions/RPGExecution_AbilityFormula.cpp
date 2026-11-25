@@ -82,46 +82,15 @@ void URPGExecution_AbilityFormula::Execute_Implementation(const FGameplayEffectC
 
 float URPGExecution_AbilityFormula::EvaluateFormula(const FAbilityFormula& Formula, UAbilitySystemComponent* SourceASC, UAbilitySystemComponent* TargetASC, float AbilityLevel) const
 {
-    float TotalValue = 0.0f;
-
-    for (const FAbilityFormulaTerm& Term : Formula.Terms)
-    {
-        if (!Term.Attribute.IsValid())
+    return RPGFormula::Evaluate(Formula, AbilityLevel,
+        [SourceASC, TargetASC](EAttributeProvider Provider, const FGameplayAttribute& Attribute, float& OutValue)
         {
-            continue;
-        }
-
-        UAbilitySystemComponent* ProviderASC = nullptr;
-
-        switch (Term.Provider)
-        {
-        case EAttributeProvider::Source:
-            ProviderASC = SourceASC;
-            break;
-
-        case EAttributeProvider::Target:
-            ProviderASC = TargetASC;
-            break;
-
-        default:
-            break;
-        }
-
-        if (!ProviderASC)
-        {
-            continue;
-        }
-
-        const float AttributeValue = ProviderASC->GetNumericAttribute(Term.Attribute);
-
-        const float Coefficient = Term.Coefficient.GetValueAtLevel(AbilityLevel);
-
-        TotalValue += AttributeValue * Coefficient + Term.FlatBonus;
-    }
-
-    const float BaseCoefficient = Formula.BaseCoefficient.GetValueAtLevel(AbilityLevel);
-
-    return TotalValue * BaseCoefficient + Formula.BaseBonus;
+            UAbilitySystemComponent* ASC = Provider == EAttributeProvider::Source ? SourceASC
+                : Provider == EAttributeProvider::Target ? TargetASC : nullptr;
+            if (!ASC) { return false; }
+            OutValue = ASC->GetNumericAttribute(Attribute);
+            return true;
+        });
 }
 
 float URPGExecution_AbilityFormula::RoundingFinalValue(float Value, const FAbilityModifierFormula& ModifierFormula, UAbilitySystemComponent* SourceASC, UAbilitySystemComponent* TargetASC) const

@@ -27,9 +27,9 @@ void UCombatAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCall
 		float OldHealth = GetHealth() - Data.EvaluatedData.Magnitude; // Calculate old health before the change
 
         // Make sure Health does not drop below 0
-        float NewHealth = FMath::Clamp(GetHealth(), 0.0f, GetMaxHealth());
-
-        SetHealth(NewHealth);
+        const float BaseHealth = Data.Target.GetNumericAttributeBase(GetHealthAttribute());
+        SetHealth(FMath::Clamp(BaseHealth, 0.0f, GetMaxHealth()));
+        const float NewHealth = GetHealth();
 
         FAttributeEventContext EventContext = FAttributeEventContext::MakeContext(Data, OldHealth, NewHealth);
 
@@ -61,37 +61,37 @@ void UCombatAttributeSet::PostGameplayEffectExecute(const FGameplayEffectModCall
     else if (Data.EvaluatedData.Attribute == GetSpiritEnergyAttribute())
     {
         // Make sure SpiritEnergy does not drop below 0
-        SetSpiritEnergy(FMath::Clamp(GetSpiritEnergy(), 0.0f, GetMaxSpiritEnergy()));
+        SetSpiritEnergy(FMath::Clamp(Data.Target.GetNumericAttributeBase(GetSpiritEnergyAttribute()), 0.0f, GetMaxSpiritEnergy()));
     }
     else if (Data.EvaluatedData.Attribute == GetAttackAttribute())
     {
         // Make sure Attack does not drop below 0
-        SetAttack(FMath::Max(GetAttack(), 0.0f));
+        SetAttack(FMath::Max(Data.Target.GetNumericAttributeBase(GetAttackAttribute()), 0.0f));
     }
     else if (Data.EvaluatedData.Attribute == GetDefenseAttribute())
     {
         // Make sure Defense does not drop below 0
-        SetDefense(FMath::Max(GetDefense(), 0.0f));
+        SetDefense(FMath::Max(Data.Target.GetNumericAttributeBase(GetDefenseAttribute()), 0.0f));
     }
     else if (Data.EvaluatedData.Attribute == GetCriticalRateAttribute())
     {
         // Make sure CriticalRate does not drop below 0
-        SetCriticalRate(FMath::Max(GetCriticalRate(), 0.0f));
+        SetCriticalRate(FMath::Max(Data.Target.GetNumericAttributeBase(GetCriticalRateAttribute()), 0.0f));
     }
     else if (Data.EvaluatedData.Attribute == GetCriticalDamageAttribute())
     {
         // Make sure CriticalDamage does not drop below 0
-        SetCriticalDamage(FMath::Max(GetCriticalDamage(), 0.0f));
+        SetCriticalDamage(FMath::Max(Data.Target.GetNumericAttributeBase(GetCriticalDamageAttribute()), 0.0f));
     }
     else if (Data.EvaluatedData.Attribute == GetCriticalResistanceAttribute())
     {
         // Make sure CriticalResistance does not drop below 0
-        SetCriticalResistance(FMath::Max(GetCriticalResistance(), 0.0f));
+        SetCriticalResistance(FMath::Max(Data.Target.GetNumericAttributeBase(GetCriticalResistanceAttribute()), 0.0f));
     }
     else if (Data.EvaluatedData.Attribute == GetShieldAttribute())
     {
         // Make sure Shield does not drop below 0
-        SetShield(FMath::Max(GetShield(), 0.0f));
+        SetShield(FMath::Max(Data.Target.GetNumericAttributeBase(GetShieldAttribute()), 0.0f));
     }
 }
 

@@ -26,6 +26,11 @@ public:
 	virtual void InitializeComponent() override;
 	virtual void BeginPlay() override;
 	virtual void UpdateControlledCharacter();
+
+	// Reads evaluated action input independently of movement locks and Blueprint Move overrides.
+	FVector GetMoveIntentDirection(float DeadZone) const;
+	const UInputAction* GetMoveAction() const { return MoveAction; }
+	static FVector MoveInputToWorld(FVector2D Input, const FRotator& ControlRotation);
 		
 protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Character")

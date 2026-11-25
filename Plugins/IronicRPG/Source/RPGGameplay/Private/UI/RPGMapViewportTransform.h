@@ -41,6 +41,7 @@ public:
 
 public:
     static FVector2D ProjectNorthUpWorldOffset(const FVector& WorldOffset, float LocalUnitsPerWorldMeter);
+    static bool TryGetNorthUpAngle(float WorldYaw, float& OutAngle);
 
 public:
     FRPGMapMarkerPlacement PlaceMarker(

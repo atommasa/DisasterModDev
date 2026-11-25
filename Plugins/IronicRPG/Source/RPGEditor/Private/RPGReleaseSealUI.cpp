@@ -3,80 +3,111 @@
 #include "RPGReleaseSealUI.h"
 
 #include "RPGReleaseSealWorkflow.h"
-#include "Framework/Application/SlateApplication.h"
+#include "Assets/RPGReleaseManifest.h"
 #include "Misc/MessageDialog.h"
-#include "ToolMenus.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
-#include "Widgets/Layout/SBox.h"
-#include "Widgets/SWindow.h"
+#include "Widgets/SCompoundWidget.h"
+#include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
 namespace
 {
-	FDelegateHandle StartupHandle;
-
-	void OpenSealWindow()
+	class SRPGReleaseSealPanel final : public SCompoundWidget
 	{
-		TSharedRef<FRPGReleaseSealWorkflow> Workflow = MakeShared<FRPGReleaseSealWorkflow>();
-		TSharedRef<SEditableTextBox> Release = SNew(SEditableTextBox)
-			.HintText(FText::FromString(TEXT("ReleaseId, e.g. release_001")));
-		TSharedRef<SEditableTextBox> Version = SNew(SEditableTextBox)
-			.HintText(FText::FromString(TEXT("Optional numeric SaveDataVersion")));
-		TSharedRef<STextBlock> Result = SNew(STextBlock).AutoWrapText(true);
-		TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
-		Body->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
-			TEXT("Seal saves an immutable identity manifest and updates the release head. All content must be saved and valid. "
-				"Successful Seal clears Editor Undo history. Use Preview first; Seal repeats validation.")))];
-		Body->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true)
-			.Text_Lambda([Workflow]() { return Workflow->DescribePending(); })];
-		Body->AddSlot().AutoHeight().Padding(4)[Release];
-		Body->AddSlot().AutoHeight().Padding(4)[Version];
-		for (const auto& Entry : TArray<TPair<FString, ERPGReleaseSealAction>>{
-			{TEXT("Preview"), ERPGReleaseSealAction::Preview}, {TEXT("Seal"), ERPGReleaseSealAction::Seal},
-			{TEXT("Resume"), ERPGReleaseSealAction::Resume}, {TEXT("Abort Prepared"), ERPGReleaseSealAction::Abort}})
+	public:
+		SLATE_BEGIN_ARGS(SRPGReleaseSealPanel) {}
+		SLATE_END_ARGS()
+
+		void Construct(const FArguments& Args)
 		{
-			Body->AddSlot().AutoHeight().Padding(4)[SNew(SButton).Text(FText::FromString(Entry.Key))
-				.OnClicked_Lambda([Workflow, Release, Version, Result, Action = Entry.Value]()
-				{
-					if (Action != ERPGReleaseSealAction::Preview)
+			SAssignNew(Release, SEditableTextBox).HintText(FText::FromString(TEXT("ReleaseId, e.g. release_001")));
+			SAssignNew(Version, SEditableTextBox).HintText(FText::FromString(TEXT("Optional numeric SaveDataVersion")));
+			SAssignNew(Result, STextBlock).AutoWrapText(true);
+			const TSharedRef<SVerticalBox> Body = SNew(SVerticalBox);
+			Body->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true).Text(FText::FromString(
+				TEXT("Seal saves an immutable identity manifest and updates the release head. All content must be saved and valid. "
+					"Successful Seal clears Editor Undo history. Use Preview first; Seal repeats validation.")))];
+			Body->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true)
+				.Text_Lambda([this]() { return HistoryText; })];
+			Body->AddSlot().AutoHeight().Padding(4)[SNew(STextBlock).AutoWrapText(true)
+				.Text_Lambda([this]() { return Workflow.DescribePending(); })];
+			Body->AddSlot().AutoHeight().Padding(4)[Release.ToSharedRef()];
+			Body->AddSlot().AutoHeight().Padding(4)[Version.ToSharedRef()];
+			for (const auto& Entry : TArray<TPair<FString, ERPGReleaseSealAction>>{
+				{TEXT("Preview"), ERPGReleaseSealAction::Preview}, {TEXT("Seal"), ERPGReleaseSealAction::Seal},
+				{TEXT("Resume"), ERPGReleaseSealAction::Resume}, {TEXT("Abort Prepared"), ERPGReleaseSealAction::Abort}})
+			{
+				Body->AddSlot().AutoHeight().Padding(4)[SNew(SButton).Text(FText::FromString(Entry.Key))
+					.Visibility_Lambda([this, Action = Entry.Value]()
 					{
-						const FString Warning = Action == ERPGReleaseSealAction::Abort
-							? TEXT("Remove this prepared manifest? Committed history is preserved.")
-							: TEXT("Commit this release and clear Editor Undo history?");
-						if (FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::No,
-							FText::FromString(Warning)) != EAppReturnType::Yes)
+						return Action == ERPGReleaseSealAction::Preview || Action == ERPGReleaseSealAction::Seal || bHasPrepared
+							? EVisibility::Visible : EVisibility::Collapsed;
+					})
+					.OnClicked_Lambda([this, Action = Entry.Value]()
+					{
+						if (Action != ERPGReleaseSealAction::Preview)
 						{
-							return FReply::Handled();
+							const FString Warning = Action == ERPGReleaseSealAction::Abort
+								? TEXT("Remove this prepared manifest? Committed history is preserved.")
+								: TEXT("Commit this release and clear Editor Undo history?");
+							if (FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::No,
+								FText::FromString(Warning)) != EAppReturnType::Yes)
+							{
+								return FReply::Handled();
+							}
 						}
-					}
-					const FRPGReleaseSealWorkflowResult WorkflowResult = Workflow->Execute(
-						Action, Release->GetText().ToString(), Version->GetText().ToString());
-					Result->SetText(WorkflowResult.Message);
-					return FReply::Handled();
-				})];
+						const auto Operation = Workflow.Execute(Action, Release->GetText().ToString(), Version->GetText().ToString());
+						Result->SetText(Operation.Message);
+						RefreshHistory();
+						return FReply::Handled();
+					})];
+			}
+			Body->AddSlot().AutoHeight().Padding(4)[SNew(SButton).Text(FText::FromString(TEXT("Refresh Release Status")))
+				.OnClicked_Lambda([this]() { RefreshHistory(); return FReply::Handled(); })];
+			Body->AddSlot().AutoHeight().Padding(4)[Result.ToSharedRef()];
+			ChildSlot[Body];
+			RefreshHistory();
 		}
-		Body->AddSlot().AutoHeight().Padding(4)[Result];
-		FSlateApplication::Get().AddWindow(SNew(SWindow).Title(FText::FromString(TEXT("RPG Release Seal")))
-			.ClientSize(FVector2D(650, 500))[Body]);
-	}
+
+	private:
+		void RefreshHistory()
+		{
+			FRPGReleaseHistory History;
+			FText Error;
+			bHasPrepared = false;
+			if (!FRPGReleaseSealService::ReadHistory(History, Error))
+			{
+				HistoryText = Error;
+				return;
+			}
+			const FString Head = GetDefault<URPGReleaseSettings>()->GetHeadManifest();
+			const auto* Current = History.Entries.FindByPredicate([&Head](const auto& Entry) { return Entry.Path.ToString() == Head; });
+			HistoryText = FText::FromString(Current
+				? FString::Printf(TEXT("Release head: %s | SaveDataVersion: %u"), *Current->Snapshot.ReleaseId, Current->Snapshot.SaveDataVersion)
+				: TEXT("No committed Release. Development renames do not require Seal."));
+			bHasPrepared = History.Entries.IsValidIndex(History.PreparedIndex);
+			if (bHasPrepared)
+			{
+				const auto& Prepared = History.Entries[History.PreparedIndex].Snapshot;
+				HistoryText = FText::Format(FText::FromString(TEXT("{0}\nPrepared Release: {1}")), HistoryText,
+					FText::FromString(Prepared.ReleaseId));
+				Release->SetText(FText::FromString(Prepared.ReleaseId));
+				Version->SetText(FText::FromString(FString::FromInt(Prepared.SaveDataVersion)));
+			}
+		}
+
+	private:
+		FRPGReleaseSealWorkflow Workflow;
+		TSharedPtr<SEditableTextBox> Release;
+		TSharedPtr<SEditableTextBox> Version;
+		TSharedPtr<STextBlock> Result;
+		FText HistoryText;
+		bool bHasPrepared = false;
+	};
 }
 
-void FRPGReleaseSealUI::Register()
+TSharedRef<SWidget> FRPGReleaseSealUI::CreateContent()
 {
-	StartupHandle = UToolMenus::RegisterStartupCallback(FSimpleMulticastDelegate::FDelegate::CreateLambda([]()
-	{
-		FToolMenuOwnerScoped Owner(TEXT("RPGReleaseSeal"));
-		UToolMenu* Menu = UToolMenus::Get()->ExtendMenu(TEXT("LevelEditor.MainMenu.Tools"));
-		Menu->AddSection(TEXT("RPGRelease"), FText::FromString(TEXT("IronicRPG"))).AddMenuEntry(
-			TEXT("RPGReleaseSeal"), FText::FromString(TEXT("RPG Release Seal")),
-			FText::FromString(TEXT("Preview, seal or recover a release.")),
-			FSlateIcon(), FUIAction(FExecuteAction::CreateStatic(&OpenSealWindow)));
-	}));
-}
-
-void FRPGReleaseSealUI::Unregister()
-{
-	UToolMenus::UnRegisterStartupCallback(StartupHandle);
-	UToolMenus::UnregisterOwner(TEXT("RPGReleaseSeal"));
+	return SNew(SRPGReleaseSealPanel);
 }

@@ -4,7 +4,32 @@
 
 #include "Components/PanelWidget.h"
 #include "Components/OverlaySlot.h"
+#include "Widgets/Layout/SSpacer.h"
+#include "Widgets/SOverlay.h"
 #include "Widgets/UIWidgetStack.h"
+
+TSharedRef<SWidget> URPGRootUILayout::RebuildWidget()
+{
+    TSharedRef<SWidget> Content = Super::RebuildWidget();
+    // Keep the underlying widgets in Slate's focus navigation grid while blocking pointer hit tests.
+    TSharedRef<SSpacer> Shield = SNew(SSpacer)
+        .Visibility(bMouseInputBlocked ? EVisibility::Visible : EVisibility::Collapsed)
+        .Cursor(EMouseCursor::None);
+    MouseInputShield = Shield;
+
+    return SNew(SOverlay).Visibility(EVisibility::SelfHitTestInvisible)
+        + SOverlay::Slot()[Content]
+        + SOverlay::Slot()[Shield];
+}
+
+void URPGRootUILayout::SetMouseInputBlocked(bool bBlocked)
+{
+    bMouseInputBlocked = bBlocked;
+    if (const TSharedPtr<SWidget> Shield = MouseInputShield.Pin())
+    {
+        Shield->SetVisibility(bBlocked ? EVisibility::Visible : EVisibility::Collapsed);
+    }
+}
 
 UUIWidgetStack* URPGRootUILayout::GetStackForLayer(ERPGUILayer Layer) const
 {

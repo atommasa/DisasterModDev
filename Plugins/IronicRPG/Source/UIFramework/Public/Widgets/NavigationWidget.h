@@ -205,8 +205,9 @@ public:
     UFUNCTION(BlueprintCallable)
     virtual void SetNavigationFocus(FIntPoint Coord) override;
 
+    /** Updates navigation focus when the widget is an interactive navigation target. */
     UFUNCTION(BlueprintCallable)
-    virtual void SetNavigationFocusByWidget(UInteractiveWidget* Widget) override;
+    virtual void SetNavigationFocusByWidget(UWidget* Widget) override;
 
     UFUNCTION(BlueprintCallable)
     virtual void ResetNavigationFocus() override;
@@ -257,9 +258,14 @@ protected:
 
     bool SetNavigationEdge(FName SourceNavigationId, EUINavigation Direction, FName TargetNavigationId, bool bRequireNewPress, bool bDynamic = false);
     bool IsWidgetNavigatable(const UInteractiveWidget* Widget) const;
-    void BindWidgetToNavigation(UInteractiveWidget* Widget);
-    void SetNavigationFocusInternal(FName NewNavigationId, bool bPlayVisualFeedback);
+    void SetNavigationFocusInternal(FName NewNavigationId, bool bNotifyNavigation = true);
 
+private:
+    friend class UInteractiveWidget;
+
+    FName FindNavigationIdForWidget(const UInteractiveWidget* Widget) const;
+
+protected:
     /** Fully resolved regions used for the current graph build. */
     TArray<FRPGRuntimeNavigationRegion> NavigationRegions;
 

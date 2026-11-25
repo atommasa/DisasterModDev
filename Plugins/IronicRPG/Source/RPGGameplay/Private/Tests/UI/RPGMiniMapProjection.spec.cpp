@@ -63,17 +63,17 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FMiniMapNorthUpAngleTest, "IronicRPG.RPGGamepla
 bool FMiniMapNorthUpAngleTest::RunTest(const FString& Parameters)
 {
     float Angle = 0.0f;
-    FRPGMiniMapProjection::TryGetNorthUpAngle(0.0f, Angle);
+    FRPGMapViewportTransform::TryGetNorthUpAngle(0.0f, Angle);
     TestEqual(TEXT("World +X is west"), Angle, -90.0f);
-    FRPGMiniMapProjection::TryGetNorthUpAngle(90.0f, Angle);
+    FRPGMapViewportTransform::TryGetNorthUpAngle(90.0f, Angle);
     TestEqual(TEXT("World +Y is north"), Angle, 0.0f);
-    FRPGMiniMapProjection::TryGetNorthUpAngle(180.0f, Angle);
+    FRPGMapViewportTransform::TryGetNorthUpAngle(180.0f, Angle);
     TestEqual(TEXT("World -X is east"), Angle, 90.0f);
-    FRPGMiniMapProjection::TryGetNorthUpAngle(270.0f, Angle);
+    FRPGMapViewportTransform::TryGetNorthUpAngle(270.0f, Angle);
     TestEqual(TEXT("World -Y is south"), Angle, 180.0f);
-    FRPGMiniMapProjection::TryGetNorthUpAngle(450.0f, Angle);
+    FRPGMapViewportTransform::TryGetNorthUpAngle(450.0f, Angle);
     TestEqual(TEXT("Full rotations normalize"), Angle, 0.0f);
-    TestFalse(TEXT("Invalid direction is rejected"), FRPGMiniMapProjection::TryGetNorthUpAngle(std::numeric_limits<float>::infinity(), Angle));
+    TestFalse(TEXT("Invalid direction is rejected"), FRPGMapViewportTransform::TryGetNorthUpAngle(std::numeric_limits<float>::infinity(), Angle));
     TestEqual(TEXT("Invalid direction clears stale angle"), Angle, 0.0f);
     return true;
 }

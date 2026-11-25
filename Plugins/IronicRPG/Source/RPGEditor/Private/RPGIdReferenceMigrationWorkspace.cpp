@@ -5,6 +5,7 @@
 #include "RPGIdReferenceAudit.h"
 #include "RPGIdReferenceMigrationConfigUndo.h"
 #include "RPGIdReferenceMigrationHandoff.h"
+#include "RPGIdMigrationSave.h"
 #include "Assets/RPGAssetManager.h"
 #include "Assets/RPGPrimaryAsset.h"
 #include "EdGraph/EdGraph.h"
@@ -398,8 +399,10 @@ namespace
 	class FRPGIdReferenceMigrationProductionWorkspace final : public IRPGIdReferenceMigrationApplyWorkspace
 	{
 	public:
-		explicit FRPGIdReferenceMigrationProductionWorkspace(FString InConfigFilenameOverride)
-			: ConfigFilenameOverride(MoveTemp(InConfigFilenameOverride))
+		explicit FRPGIdReferenceMigrationProductionWorkspace(FString InConfigFilenameOverride,
+			TSharedPtr<FRPGIdMigrationSaveStore> InStore,
+			TFunction<bool(const FRPGIdReferenceMigrationArtifact&, FString&)> InResolveFile)
+			: ConfigFilenameOverride(MoveTemp(InConfigFilenameOverride)), SaveStore(MoveTemp(InStore)), ResolveFile(MoveTemp(InResolveFile))
 		{
 		}
 
@@ -439,6 +442,9 @@ namespace
 		FRPGIdRedirect StagedRedirect;
 		TStrongObjectPtr<URPGIdReferenceMigrationConfigUndo> ConfigUndo;
 		TUniquePtr<FScopedTransaction> Transaction;
+		TSharedPtr<FRPGIdMigrationSaveStore> SaveStore;
+		TFunction<bool(const FRPGIdReferenceMigrationArtifact&, FString&)> ResolveFile;
+		TStrongObjectPtr<URPGIdMigrationSaveState> SaveState;
 	};
 
 	void FRPGIdReferenceMigrationProductionWorkspace::RememberDirty(UPackage& Package)
@@ -625,6 +631,16 @@ namespace
 			}
 			PreparedEdits.Add(EditKey(Edit), MoveTemp(Prepared));
 		}
+		for (const TPair<FString, FPreparedEdit>& Pair : PreparedEdits)
+		{
+			const FPreparedEdit& Prepared = Pair.Value;
+			if (Prepared.Object.IsValid() && Prepared.Edit.Artifact.Kind == ERPGIdReferenceMigrationArtifactKind::Package
+				&& Prepared.Object->GetPackage()->GetName() != Prepared.Edit.Artifact.Identifier)
+			{
+				OutError = LOCTEXT("ExternalArtifact", "A reference belongs to an external package missing from its certified plan.");
+				return false;
+			}
+		}
 
 		Owner = Cast<URPGPrimaryAsset>(ResolveObject(Plan.ExpectedOwner.ToString()));
 		if (!Owner.IsValid() || Owner->GetId() != Plan.OldId)
@@ -634,7 +650,38 @@ namespace
 		}
 		OriginalOwnerId = Owner->GetId();
 		RememberDirty(*Owner->GetOutermost());
+		TArray<FRPGIdMigrationSaveFile> Files;
+		for (const FRPGIdReferenceMigrationArtifact& Artifact : Plan.RequiredArtifacts)
+		{
+			FRPGIdMigrationSaveFile File;
+			File.Artifact = Artifact;
+			const bool bResolved = ResolveFile ? ResolveFile(Artifact, File.Filename)
+				: Artifact.Kind == ERPGIdReferenceMigrationArtifactKind::Package
+					? FPackageName::DoesPackageExist(Artifact.Identifier, &File.Filename)
+					: (File.Filename = ConfigFilename, true);
+			if (!bResolved)
+			{
+				OutError = LOCTEXT("MissingSnapshot", "A migration artifact cannot be snapshotted before Apply.");
+				return false;
+			}
+			for (const TCHAR* Extension : {TEXT(".uexp"), TEXT(".ubulk"), TEXT(".uptnl")})
+			{
+				if (IFileManager::Get().FileExists(*FPaths::ChangeExtension(File.Filename, Extension)))
+				{
+					OutError = LOCTEXT("Sidecar", "Migration recovery does not yet support packages with external bulk sidecars.");
+					return false;
+				}
+			}
+			Files.Add(MoveTemp(File));
+		}
+		URPGIdMigrationSaveState* State = nullptr;
+		if (!SaveStore || !SaveStore->Prepare(Plan, MoveTemp(Files), State, OutError))
+		{
+			return false;
+		}
+		SaveState.Reset(State);
 		Transaction = MakeUnique<FScopedTransaction>(LOCTEXT("Transaction", "Migrate RPG Id References"));
+		SaveState->Enlist();
 		return true;
 	}
 
@@ -842,6 +889,10 @@ namespace
 				return false;
 			}
 			ConfigUndo->SetCommittedContents(CommittedContents);
+			if (!SaveStore->RecordSaved(ConfigFilename, OutError))
+			{
+				return false;
+			}
 		}
 		Transaction.Reset();
 		return true;
@@ -913,6 +964,8 @@ namespace
 			Transaction->Cancel();
 			Transaction.Reset();
 		}
+		const bool bJournalRestored = !SaveState.IsValid()
+			|| (bHandoffRestored && bConfigRestored && SaveState->Cancel(OutError));
 		if (!bHandoffRestored)
 		{
 			OutError = HandoffError;
@@ -921,14 +974,16 @@ namespace
 		{
 			OutError = LOCTEXT("ConfigRollback", "The migration values were restored, but the config file backup could not be restored.");
 		}
-		return bHandoffRestored && bConfigRestored;
+		return bHandoffRestored && bConfigRestored && bJournalRestored;
 	}
 }
 
 TUniquePtr<IRPGIdReferenceMigrationApplyWorkspace> RPGIdReferenceMigrationPrivate::CreateProductionWorkspace(
-	const FString& ConfigFilenameOverride)
+	const FString& ConfigFilenameOverride, TSharedPtr<FRPGIdMigrationSaveStore> SaveStore,
+	TFunction<bool(const FRPGIdReferenceMigrationArtifact&, FString&)> ResolveFile)
 {
-	return MakeUnique<FRPGIdReferenceMigrationProductionWorkspace>(ConfigFilenameOverride);
+	return MakeUnique<FRPGIdReferenceMigrationProductionWorkspace>(ConfigFilenameOverride,
+		SaveStore ? MoveTemp(SaveStore) : FRPGIdMigrationSave::GetStore(), MoveTemp(ResolveFile));
 }
 
 #undef LOCTEXT_NAMESPACE

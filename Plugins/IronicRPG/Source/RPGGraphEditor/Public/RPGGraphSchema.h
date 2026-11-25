@@ -38,6 +38,7 @@ public:
     ) const override;
 
     virtual TSubclassOf<URPGGraphNodeKnot> GetKnotNodeClass() const;
+    virtual bool SupportsNodeClass(const UClass* NodeClass) const;
 
     UEdGraphPin* ResolveKnotPinForOtherPin(UEdGraphPin* Pin, const UEdGraphPin* OtherPin) const;
     const UEdGraphPin* ResolveKnotPinForOtherPinConst(const UEdGraphPin* Pin, const UEdGraphPin* OtherPin) const;

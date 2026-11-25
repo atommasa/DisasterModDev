@@ -189,7 +189,10 @@ bool FRPGWorldMapTrackingRoutingTest::RunTest(const FString& Parameters)
     View.bClampedToEdge = true;
     View.DirectionFromViewCenter = FVector2D(0.6, -0.8);
     View.bSelected = false;
+    View.bUsePointRotation = true;
+    View.MarkerRotationDegrees = 37.0f;
     FRPGWorldMapTrackingTestAccess::CachePresentedView(*Map, *Marker, View);
+    TestEqual(TEXT("An opted-in point rotates its marker widget"), Marker->GetRenderTransformAngle(), 37.0f);
     FWorldMapMarkerView PresentedView;
     TestTrue(TEXT("Selection payload can resolve the final presented marker view"),
         FRPGWorldMapTrackingTestAccess::TryGetPresentedView(*Map, View.Point.Data.PointId, true, PresentedView));
@@ -197,6 +200,14 @@ bool FRPGWorldMapTrackingRoutingTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("Selection payload preserves the placement direction"),
         PresentedView.DirectionFromViewCenter.Equals(View.DirectionFromViewCenter));
     TestTrue(TEXT("Selection payload applies the current selected state"), PresentedView.bSelected);
+    PresentedView.bUsePointRotation = false;
+    Marker->ApplyMarkerView(PresentedView);
+    TestEqual(TEXT("Disabling point rotation clears a pooled widget's stale angle"), Marker->GetRenderTransformAngle(), 0.0f);
+    PresentedView.bUsePointRotation = true;
+    PresentedView.MarkerRotationDegrees = -52.0f;
+    Marker->ApplyMarkerView(PresentedView);
+    Marker->ReleaseMarker();
+    TestEqual(TEXT("Releasing a marker clears its render angle"), Marker->GetRenderTransformAngle(), 0.0f);
     TestFalse(TEXT("A marker without an active presentation widget has no event view"),
         FRPGWorldMapTrackingTestAccess::TryGetPresentedView(*Map, FGuid(99, 88, 77, 66), true, PresentedView));
     FRPGWorldMapTrackingTestAccess::Stop(*Map);

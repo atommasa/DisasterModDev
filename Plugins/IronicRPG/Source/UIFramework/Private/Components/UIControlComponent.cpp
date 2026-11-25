@@ -4,14 +4,216 @@
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/LocalPlayer.h"
+#include "Framework/Application/IInputProcessor.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Application/SlateUser.h"
 #include "GameFramework/PlayerController.h"
 #include "InputAction.h"
 #include "Kismet/GameplayStatics.h"
+#include "Layout/WidgetPath.h"
 #include "RPGRootUILayout.h"
 #include "Widgets/MenuBase.h"
 #include "Widgets/NavigationInterface.h"
+#include "Widgets/SViewport.h"
 #include "Widgets/UIWidgetStack.h"
 #include "Widgets/WidgetBase.h"
+
+namespace
+{
+    bool IsOverPlayerUI(FSlateApplication& App, const SViewport& Viewport, const URPGRootUILayout* RootLayout, FVector2D Position, int32 UserIndex)
+    {
+        if (!Viewport.GetTickSpaceGeometry().IsUnderLocation(Position))
+        {
+            return false;
+        }
+        const FWidgetPath Path = App.LocateWindowUnderMouse(Position, App.GetInteractiveTopLevelWindows(), false, UserIndex);
+        const TSharedPtr<SWidget> Root = RootLayout ? RootLayout->GetCachedWidget() : nullptr;
+        return Path.ContainsWidget(&Viewport) || (Root && Path.ContainsWidget(Root.Get()));
+    }
+}
+
+class FUIWidgetMouseInputProcessor : public IInputProcessor
+{
+public:
+    explicit FUIWidgetMouseInputProcessor(UUIControlComponent* InControl) : Control(InControl) {}
+
+    void BlockReleasesForHeldButtons(const TSet<FKey>& PressedButtons)
+    {
+        BlockedButtons.Append(PressedButtons);
+    }
+
+    virtual void Tick(float, FSlateApplication&, TSharedRef<ICursor>) override
+    {
+        if (UUIControlComponent* UI = Control.Get(); UI && UI->bPendingMouseLeave)
+        {
+            UI->bPendingMouseLeave = false;
+            if (UI->bMouseInputUIActive && !UI->IsWidgetMouseActive())
+            {
+                UI->ClearWidgetMouseHover();
+            }
+        }
+    }
+
+    virtual bool HandleKeyDownEvent(FSlateApplication& App, const FKeyEvent& Event) override
+    {
+        UUIControlComponent* UI = Control.Get();
+        if (!UI || !UI->bPrefersWidgetMouse || !App.IsActive() || Event.GetKey().IsMouseButton() || UI->HasTaggedInputControl())
+        {
+            return false;
+        }
+
+        const APlayerController* PC = UI->GetOwningPlayerController();
+        const ULocalPlayer* Player = PC ? PC->GetLocalPlayer() : nullptr;
+        const TSharedPtr<const FSlateUser> User = Player ? Player->GetSlateUser() : nullptr;
+        const TSharedPtr<SViewport> Viewport = Player && Player->ViewportClient ? Player->ViewportClient->GetGameViewportWidget() : nullptr;
+        const TSharedPtr<SWidget> Root = UI->RootLayout ? UI->RootLayout->GetCachedWidget() : nullptr;
+        if (!User || User->GetUserIndex() != Event.GetUserIndex() ||
+            !((Viewport && User->IsWidgetInFocusPath(Viewport)) || (Root && User->IsWidgetInFocusPath(Root))))
+        {
+            return false;
+        }
+
+        const UEnhancedInputLocalPlayerSubsystem* Input = Player->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>();
+        const FKey Key = Event.GetKey();
+        if (Input && UI->CancelAction && Input->QueryKeysMappedToAction(UI->CancelAction).Contains(Key))
+        {
+            return false;
+        }
+        const EUINavigation Direction = App.GetNavigationDirectionFromKey(Event);
+        // Tab can toggle a game menu. Only treat it as navigation when mapped to a UI action.
+        const bool bDirectionalNavigation = Direction != EUINavigation::Invalid &&
+            Direction != EUINavigation::Next && Direction != EUINavigation::Previous;
+        if (bDirectionalNavigation ||
+            (Input && UI->NavigateAction && Input->QueryKeysMappedToAction(UI->NavigateAction).Contains(Key)) ||
+            (Input && UI->SwitchUIPageAction && Input->QueryKeysMappedToAction(UI->SwitchUIPageAction).Contains(Key)))
+        {
+            UI->HideWidgetMouse();
+        }
+        return false;
+    }
+
+    virtual bool HandleMouseMoveEvent(FSlateApplication& App, const FPointerEvent& Event) override
+    {
+        UUIControlComponent* UI = Control.Get();
+        if (!IsHiddenPlayerMouse(App, Event))
+        {
+            return false;
+        }
+
+        const UWidgetBase* Page = UI->MousePage.Get();
+        if (!Page || !Page->ShouldShowMouseCursor() || Event.GetCursorDelta().IsNearlyZero())
+        {
+            return true;
+        }
+
+        // Queued raw deltas and virtual-pointer moves must not re-enable a stationary hardware cursor.
+        const TSharedPtr<ICursor> Cursor = App.GetPlatformCursor();
+        if (UI->MousePositionAtKeyboardInput.IsSet() && (!Cursor ||
+            Cursor->GetPosition() == UI->MousePositionAtKeyboardInput.GetValue() ||
+            !Cursor->GetPosition().Equals(Event.GetScreenSpacePosition(), 1.0)))
+        {
+            return true;
+        }
+
+        if (UI->bPendingMouseLeave)
+        {
+            UI->bPendingMouseLeave = false;
+            UI->ClearWidgetMouseHover();
+            if (UI->MousePage.Get() != Page || !UI->bMouseInputUIActive)
+            {
+                return true;
+            }
+        }
+
+        UI->MousePositionAtKeyboardInput.Reset();
+        UI->bPrefersWidgetMouse = true;
+        UI->UpdateMousePresentation();
+        return false;
+    }
+
+    virtual bool HandleMouseButtonDownEvent(FSlateApplication& App, const FPointerEvent& Event) override
+    {
+        if (!IsHiddenPlayerMouse(App, Event))
+        {
+            if (IsMousePointer(App, Event))
+            {
+                BlockedButtons.Remove(Event.GetEffectingButton());
+            }
+            return false;
+        }
+        BlockedButtons.Add(Event.GetEffectingButton());
+        return true;
+    }
+
+    virtual bool HandleMouseButtonDoubleClickEvent(FSlateApplication& App, const FPointerEvent& Event) override
+    {
+        return HandleMouseButtonDownEvent(App, Event);
+    }
+
+    virtual bool HandleMouseWheelOrGestureEvent(FSlateApplication& App, const FPointerEvent& Event, const FPointerEvent* Gesture) override
+    {
+        if (!IsHiddenPlayerMouse(App, Event))
+        {
+            return false;
+        }
+        if (!Gesture && !FMath::IsNearlyZero(Event.GetWheelDelta()))
+        {
+            Control->RouteMouseWheelWhileHidden(Event.GetWheelDelta());
+        }
+        return true;
+    }
+
+    virtual bool HandleMouseButtonUpEvent(FSlateApplication& App, const FPointerEvent& Event) override
+    {
+        const bool bBlockedPress = IsMousePointer(App, Event) && BlockedButtons.Remove(Event.GetEffectingButton()) > 0;
+        if (!bBlockedPress && !IsHiddenPlayerMouse(App, Event))
+        {
+            return false;
+        }
+        // Slate normally releases native capture after routing the last button-up.
+        if (App.GetPressedMouseButtons().IsEmpty())
+        {
+            App.GetPlatformApplication()->SetCapture(nullptr);
+        }
+        return true;
+    }
+
+private:
+    static bool IsMousePointer(FSlateApplication& App, const FPointerEvent& Event)
+    {
+        return !Event.IsTouchEvent() && Event.GetPointerIndex() == FSlateApplication::CursorPointerIndex && Event.GetUserIndex() == App.GetUserIndexForMouse();
+    }
+
+    bool IsHiddenPlayerMouse(FSlateApplication& App, const FPointerEvent& Event) const
+    {
+        const UUIControlComponent* UI = Control.Get();
+        if (!UI || !UI->bMouseInputUIActive || UI->IsWidgetMouseActive() || !App.IsActive() || !IsMousePointer(App, Event))
+        {
+            return false;
+        }
+        const APlayerController* PC = UI->GetOwningPlayerController();
+        const ULocalPlayer* Player = PC ? PC->GetLocalPlayer() : nullptr;
+        const TSharedPtr<const FSlateUser> User = Player ? Player->GetSlateUser() : nullptr;
+        const TSharedPtr<SViewport> Viewport = Player && Player->ViewportClient ? Player->ViewportClient->GetGameViewportWidget() : nullptr;
+        if (!User || User->GetUserIndex() != Event.GetUserIndex() || !Viewport)
+        {
+            return false;
+        }
+        if (User->HasCursorCapture())
+        {
+            const FWeakWidgetPath Capture = User->GetWeakCursorCapturePath();
+            const TSharedPtr<SWidget> Root = UI->RootLayout ? UI->RootLayout->GetCachedWidget() : nullptr;
+            return Capture.ContainsWidget(Viewport.Get()) || (Root && Capture.ContainsWidget(Root.Get()));
+        }
+        return IsOverPlayerUI(App, *Viewport, UI->RootLayout, Event.GetScreenSpacePosition(), Event.GetUserIndex());
+    }
+
+    TWeakObjectPtr<UUIControlComponent> Control;
+    TSet<FKey> BlockedButtons;
+};
 
 UUIControlComponent::UUIControlComponent(const FObjectInitializer& ObjectInitializer)
     : Super(ObjectInitializer)
@@ -24,6 +226,12 @@ void UUIControlComponent::BeginPlay()
 {
     Super::BeginPlay();
 
+    if (Controller->GetLocalPlayer() && FSlateApplication::IsInitialized())
+    {
+        WidgetMouseInputProcessor = MakeShared<FUIWidgetMouseInputProcessor>(this);
+        FSlateApplication::Get().RegisterInputPreProcessor(WidgetMouseInputProcessor, EInputPreProcessorType::PreGame);
+    }
+
     if (bAutoInitializeRootLayout)
     {
         InitializeRootLayout();
@@ -34,7 +242,7 @@ void UUIControlComponent::BeginPlay()
         InitializeGameplayHUD();
     }
 
-    EnableAllInputs();
+    OnControlModeChanged(static_cast<int32>(Controller->GetControlMode()));
 
     if (UEnhancedInputComponent* EnhancedInput = Cast<UEnhancedInputComponent>(Controller ? Controller->InputComponent : nullptr))
     {
@@ -58,8 +266,25 @@ void UUIControlComponent::BeginPlay()
     }
 }
 
+void UUIControlComponent::OnControlModeChanged(const int32& NewControlMode)
+{
+    Super::OnControlModeChanged(NewControlMode);
+    // Mode changes and widget/source changes must apply the same cursor and viewport policy.
+    RefreshInputState();
+}
+
 void UUIControlComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    bEndingUIControl = true;
+    if (WidgetMouseInputProcessor && FSlateApplication::IsInitialized())
+    {
+        FSlateApplication::Get().UnregisterInputPreProcessor(WidgetMouseInputProcessor);
+    }
+    WidgetMouseInputProcessor.Reset();
+
+    EndTaggedInputCapture();
+    UIControlSources.Reset();
+    if (!bApplyingUIControl) { RestoreControlMode(); }
     if (GameplayHUD)
     {
         if (!RootLayout || !RootLayout->DetachGameplayHUD(GameplayHUD))
@@ -76,16 +301,30 @@ void UUIControlComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
         RootLayout = nullptr;
     }
 
+    RefreshInputState();
     Super::EndPlay(EndPlayReason);
 }
 
 void UUIControlComponent::Navigate(const FInputActionValue& Value)
 {
+    if (HasTaggedInputControl()) { return; }
     const FVector2D Input = Value.Get<FVector2D>();
 
     if (Input.IsNearlyZero())
     {
         StopNavigate(Value);
+        return;
+    }
+
+    UWidgetBase* TopWidget = GetTopInteractiveWidget();
+    if (!TopWidget || !TopWidget->Implements<UNavigationInterface>())
+    {
+        return;
+    }
+
+    HideWidgetMouse();
+    if (GetTopInteractiveWidget() != TopWidget)
+    {
         return;
     }
 
@@ -105,13 +344,6 @@ void UUIControlComponent::Navigate(const FInputActionValue& Value)
         FMath::Abs(Input.X) > FMath::Abs(Input.Y)
         ? (Input.X > 0.0f ? EUINavigation::Right : EUINavigation::Left)
         : (Input.Y > 0.0f ? EUINavigation::Up : EUINavigation::Down);
-
-    UWidgetBase* TopWidget = GetTopInteractiveWidget();
-
-    if (!TopWidget || !TopWidget->GetClass()->ImplementsInterface( UNavigationInterface::StaticClass()))
-    {
-        return;
-    }
 
     /*
      * Important:
@@ -141,6 +373,7 @@ void UUIControlComponent::StopNavigate(const FInputActionValue& Value)
 
 void UUIControlComponent::SwitchUIPage(const FInputActionValue& Value)
 {
+    if (HasTaggedInputControl()) { return; }
     const float DirectionValue = Value.Get<float>();
     if (FMath::IsNearlyZero(DirectionValue))
     {
@@ -149,23 +382,31 @@ void UUIControlComponent::SwitchUIPage(const FInputActionValue& Value)
 
     if (UMenuBase* Menu = Cast<UMenuBase>(GetTopInteractiveWidget()))
     {
-        Menu->SwitchWidgetByDirection(DirectionValue > 0.0f ? EUINavigation::Right : EUINavigation::Left);
+        HideWidgetMouse();
+        if (GetTopInteractiveWidget() == Menu)
+        {
+            Menu->SwitchWidgetByDirection(DirectionValue > 0.0f ? EUINavigation::Right : EUINavigation::Left);
+        }
     }
 }
 
 void UUIControlComponent::Confirm()
 {
+    if (HasTaggedInputControl()) { return; }
     if (UWidgetBase* TopWidget = GetTopInteractiveWidget())
     {
         TopWidget->Confirm();
+        HideWidgetMouseIfPageStillStacked(TopWidget);
     }
 }
 
 void UUIControlComponent::Cancel()
 {
+    if (HasTaggedInputControl()) { return; }
     if (UWidgetBase* TopWidget = GetTopInteractiveWidget())
     {
         TopWidget->Cancel();
+        HideWidgetMouseIfPageStillStacked(TopWidget);
     }
 }
 
@@ -411,6 +652,66 @@ void UUIControlComponent::SetHUDWidgetVisibility(ESlateVisibility InVisibility)
     SetGameplayHUDVisibility(InVisibility);
 }
 
+bool UUIControlComponent::RequestUIControl(UObject* Source)
+{
+    return RequestUIControlInternal(Source, false);
+}
+
+bool UUIControlComponent::RequestUIControlPreservingPressedKeys(UObject* Source)
+{
+    return RequestUIControlInternal(Source, true);
+}
+
+bool UUIControlComponent::RequestUIControlInternal(UObject* Source, bool bPreservePressedKeys)
+{
+    ARPGPlayerController* PlayerController = Cast<ARPGPlayerController>(GetOwner());
+    if (bEndingUIControl || !IsValid(Source) || !IsValid(PlayerController) || !PlayerController->IsLocalController()) { return false; }
+    if (UIControlSources.Contains(Source)) { return true; }
+    const bool bFirstSource = UIControlSources.IsEmpty() && !bApplyingUIControl;
+    UIControlSources.Add(Source);
+    if (bFirstSource)
+    {
+        PreviousControlMode = PlayerController->GetControlMode();
+        RequestedControlModeRevision = PlayerController->GetControlModeRevision() + 1;
+        TGuardValue<bool> ApplyingGuard(bApplyingUIControl, true);
+        if (bPreservePressedKeys) { PlayerController->SetUIControlModePreservingPressedKeys(); }
+        else { PlayerController->SetControlMode(ERPGControlMode::UI); }
+    }
+    // Restore after the mode broadcast returns, so its remaining listeners cannot apply stale UI input mappings.
+    if (!UIControlSources.Contains(Source))
+    {
+        if (UIControlSources.IsEmpty()) { RestoreControlMode(); }
+        return false;
+    }
+    RefreshInputState();
+    return UIControlSources.Contains(Source);
+}
+
+void UUIControlComponent::ReleaseUIControl(UObject* Source)
+{
+    if (Source && UIControlSources.Remove(Source) > 0 && UIControlSources.IsEmpty() && !bApplyingUIControl) { RestoreControlMode(); }
+}
+
+bool UUIControlComponent::HasOwnedUIControl() const
+{
+    const ARPGPlayerController* PlayerController = Cast<ARPGPlayerController>(GetOwner());
+    return !UIControlSources.IsEmpty() && IsValid(PlayerController) && PlayerController->GetControlMode() == ERPGControlMode::UI &&
+        PlayerController->GetControlModeRevision() == RequestedControlModeRevision;
+}
+
+void UUIControlComponent::RestoreControlMode()
+{
+    ARPGPlayerController* PlayerController = Cast<ARPGPlayerController>(GetOwner());
+    const uint64 Revision = RequestedControlModeRevision;
+    RequestedControlModeRevision = 0;
+    if (Revision && IsValid(PlayerController) && !PlayerController->IsActorBeingDestroyed() &&
+        PlayerController->GetControlModeRevision() == Revision && PlayerController->GetControlMode() == ERPGControlMode::UI)
+    {
+        PlayerController->SetControlMode(PreviousControlMode);
+    }
+    if (!bEndingUIControl) { RefreshInputState(); }
+}
+
 bool UUIControlComponent::IsGameplayInputBlocked() const
 {
     return HasAnyActiveBlockingWidget();
@@ -473,19 +774,17 @@ UUIWidgetStack* UUIControlComponent::GetStackForLayer(ERPGUILayer Layer) const
 
 void UUIControlComponent::RefreshInputState()
 {
+    if (!IsTaggedInputCaptureActive(TaggedCaptureHandle)) { CancelTaggedInputPresses(); }
     APlayerController* PlayerController = GetOwningPlayerController();
     if (!PlayerController)
     {
         return;
     }
 
-    UWidgetBase* TopWidget = GetTopInteractiveWidget();
-    const bool bHasInteractiveUI = TopWidget != nullptr;
     const bool bBlockGameplay = HasAnyActiveBlockingWidget();
+    RefreshMousePage();
 
-    PlayerController->SetShowMouseCursor(bHasInteractiveUI && TopWidget->ShouldShowMouseCursor());
-
-    if (bHasInteractiveUI)
+    if (bMouseInputUIActive)
     {
         FInputModeGameAndUI InputMode;
         InputMode.SetHideCursorDuringCapture(false);
@@ -501,8 +800,186 @@ void UUIControlComponent::RefreshInputState()
     OnGameplayInputBlockChanged.Broadcast(bBlockGameplay);
 }
 
+void UUIControlComponent::RefreshMousePage()
+{
+    UWidgetBase* TopWidget = GetTopInteractiveWidget();
+    const ARPGPlayerController* RPGController = Cast<ARPGPlayerController>(GetOwner());
+    const bool bUIActive = TopWidget || (RPGController && RPGController->GetControlMode() == ERPGControlMode::UI);
+    const bool bPageChanged = MousePage.Get() != TopWidget || bMouseInputUIActive != bUIActive;
+    bMouseInputUIActive = bUIActive;
+    MousePage = TopWidget;
+    if (!TopWidget)
+    {
+        // A new stack starts in keyboard mode even if UI control outlasts the last page.
+        bPrefersWidgetMouse = false;
+        MousePositionAtKeyboardInput.Reset();
+    }
+    UpdateMousePresentation(bPageChanged);
+    if (bPageChanged && bUIActive && !IsWidgetMouseActive())
+    {
+        ClearWidgetMouseHover();
+    }
+}
+
+bool UUIControlComponent::IsWidgetMouseActive() const
+{
+    const UWidgetBase* Page = MousePage.Get();
+    return bPrefersWidgetMouse && Page && Page->ShouldShowMouseCursor();
+}
+
+void UUIControlComponent::RouteMouseWheelWhileHidden(float WheelDelta)
+{
+    if (UWidgetBase* Page = MousePage.Get(); Page && !HasTaggedInputControl())
+    {
+        Page->HandleMouseWheelWhileHidden(WheelDelta);
+    }
+}
+
+void UUIControlComponent::HideWidgetMouseIfPageStillStacked(const UWidgetBase* Page)
+{
+    const UUIWidgetStack* Stack = IsValid(Page) ? Cast<UUIWidgetStack>(Page->GetParent()) : nullptr;
+    if (Stack && Stack->ContainsWidget(Page))
+    {
+        HideWidgetMouse();
+    }
+}
+
+void UUIControlComponent::HideWidgetMouse()
+{
+    if (!bPrefersWidgetMouse)
+    {
+        return;
+    }
+
+    bPrefersWidgetMouse = false;
+    if (FSlateApplication::IsInitialized())
+    {
+        if (const TSharedPtr<ICursor> Cursor = FSlateApplication::Get().GetPlatformCursor())
+        {
+            MousePositionAtKeyboardInput = Cursor->GetPosition();
+        }
+    }
+    UpdateMousePresentation();
+
+    ClearWidgetMouseHover();
+}
+
+bool UUIControlComponent::BlockMouseEnterWhileHidden(const FPointerEvent& Event)
+{
+    if (!bMouseInputUIActive || IsWidgetMouseActive() || !RootLayout)
+    {
+        return false;
+    }
+
+    const FWidgetPath* EventPath = Event.GetEventPath();
+    const TSharedPtr<SWidget> Root = RootLayout->GetCachedWidget();
+    if (!EventPath || !Root || !EventPath->ContainsWidget(Root.Get()))
+    {
+        return false;
+    }
+
+    // Synthetic moves can still hit the previous frame's widgets before the shield paints.
+    bPendingMouseLeave = true;
+    return true;
+}
+
+void UUIControlComponent::ClearWidgetMouseHover()
+{
+    if (!RootLayout || !FSlateApplication::IsInitialized())
+    {
+        return;
+    }
+
+    FSlateApplication& App = FSlateApplication::Get();
+    if (App.IsProcessingInput())
+    {
+        bPendingMouseLeave = true;
+        return;
+    }
+    const TSharedPtr<SWidget> Root = RootLayout->GetCachedWidget();
+    const TSharedPtr<FSlateUser> User = App.GetUser(App.GetUserIndexForMouse());
+    if (!Root || !User)
+    {
+        return;
+    }
+
+    const uint32 PointerIndex = FSlateApplication::CursorPointerIndex;
+    const FWeakWidgetPath PreviousPath = User->GetLastWidgetsUnderPointer(PointerIndex);
+    if (PreviousPath.ContainsWidget(Root.Get()))
+    {
+        // Clear mouse hover before the navigation action applies its own selection feedback.
+        FWidgetPath RootPath;
+        if (App.GeneratePathToWidgetUnchecked(Root.ToSharedRef(), RootPath))
+        {
+            // Pointer routing requires one pointer-position entry per arranged widget.
+            TArray<FWidgetAndPointer> PointerPath;
+            PointerPath.Reserve(RootPath.Widgets.Num());
+            for (int32 Index = 0; Index < RootPath.Widgets.Num(); ++Index)
+            {
+                PointerPath.Emplace(RootPath.Widgets[Index]);
+            }
+
+            const FVector2D Position = User->GetCursorPosition();
+            const FPointerEvent Event(User->GetUserIndex(), PointerIndex, Position, Position, App.GetPressedMouseButtons(),
+                EKeys::Invalid, 0.0f, App.GetModifierKeys());
+            App.RoutePointerMoveEvent(FWidgetPath(PointerPath), Event, true);
+        }
+    }
+}
+
+void UUIControlComponent::UpdateMousePresentation(bool bPageChanged)
+{
+    APlayerController* PC = GetOwningPlayerController();
+    if (!PC || !PC->IsLocalController())
+    {
+        return;
+    }
+
+    const bool bShowCursor = IsWidgetMouseActive();
+    PC->SetShowMouseCursor(bShowCursor);
+
+    if (RootLayout)
+    {
+        RootLayout->SetMouseInputBlocked(bMouseInputUIActive && !bShowCursor);
+    }
+
+    if (FSlateApplication::IsInitialized())
+    {
+        FSlateApplication& App = FSlateApplication::Get();
+        if (bMouseInputUIActive && App.IsActive() && PC->GetLocalPlayer())
+        {
+            ULocalPlayer* Player = PC->GetLocalPlayer();
+            const TSharedPtr<FSlateUser> User = Player->GetSlateUser();
+            const TSharedPtr<SViewport> Viewport = Player->ViewportClient ? Player->ViewportClient->GetGameViewportWidget() : nullptr;
+            if (User && User->GetUserIndex() == App.GetUserIndexForMouse() && Viewport)
+            {
+                const TSharedPtr<SWidget> Root = RootLayout ? RootLayout->GetCachedWidget() : nullptr;
+                const bool bHasRootCapture = Root && User->GetWeakCursorCapturePath().ContainsWidget(Root.Get());
+                if (bPageChanged && WidgetMouseInputProcessor && !App.GetPressedMouseButtons().IsEmpty() &&
+                    (bHasRootCapture || IsOverPlayerUI(App, *Viewport, RootLayout, App.GetCursorPos(), User->GetUserIndex())))
+                {
+                    // A click that opens a page on mouse-down must not release on a different page.
+                    StaticCastSharedPtr<FUIWidgetMouseInputProcessor>(WidgetMouseInputProcessor)->BlockReleasesForHeldButtons(App.GetPressedMouseButtons());
+                }
+                if ((bPageChanged || !bShowCursor) && bHasRootCapture)
+                {
+                    // A pressed button on the previous page must not receive a later mouse-up.
+                    User->ReleaseCursorCapture();
+                }
+                if (!bShowCursor && (User->DoesWidgetHaveCursorCapture(Viewport) ||
+                    IsOverPlayerUI(App, *Viewport, RootLayout, App.GetCursorPos(), User->GetUserIndex())))
+                {
+                    App.ProcessCursorReply(FCursorReply::Cursor(EMouseCursor::None));
+                }
+            }
+        }
+        App.OnCursorSet();
+    }
+}
+
 bool UUIControlComponent::HasAnyActiveBlockingWidget() const
 {
+    if (HasOwnedUIControl()) { return true; }
     for (const ERPGUILayer Layer : { ERPGUILayer::Menu, ERPGUILayer::Modal, ERPGUILayer::System })
     {
         if (const UWidgetBase* Widget = GetTopWidget(Layer); Widget && Widget->ShouldBlockGameplayInput())

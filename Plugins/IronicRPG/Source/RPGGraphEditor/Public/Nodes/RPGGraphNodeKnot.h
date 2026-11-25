@@ -14,10 +14,12 @@ class RPGGRAPHEDITOR_API URPGGraphNodeKnot : public UEdGraphNode
     GENERATED_BODY()
 
 public:
+    virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const override;
     static const FName InputPinName;
     static const FName OutputPinName;
 
     virtual void AllocateDefaultPins() override;
+    virtual void PostPasteNode() override;
     virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 
     virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override { return FText::GetEmpty(); }

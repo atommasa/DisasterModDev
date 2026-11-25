@@ -7,6 +7,10 @@ public class RPGAI : ModuleRules
 	public RPGAI(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[] { "StateTreeEditorModule", "PropertyBindingUtils" });
+		}
 		
 		PublicIncludePaths.AddRange(
 			new string[] {
@@ -29,6 +33,10 @@ public class RPGAI : ModuleRules
                 "RPGCore",
                 "AIModule",
 				"GameplayTasks",
+				"StateTreeModule",
+				"GameplayStateTreeModule",
+				"GameplayTags",
+				"GameplayAbilities",
                 "NavigationSystem",
 				"CharacterSystem",
 				// ... add other public dependencies that you statically link with here ...

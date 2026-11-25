@@ -1,6 +1,7 @@
 // Copyright Ironic Studio. All Rights Reserved.
 
 #include "Nodes/RPGGraphNodeBase.h"
+#include "RPGGraphSchema.h"
 #include "ScopedTransaction.h"
 #include "K2Node_CustomEvent.h"
 #include "K2Node_FunctionEntry.h"
@@ -113,7 +114,6 @@ void URPGGraphNodeBase::SyncPin()
         return;
     }
 
-    TMap<FGuid, UEdGraphPin*> PinMap;
     TMap<FGuid, UEdGraphNode*> NodeMap;
 
     for (UEdGraphNode* Node : Graph->Nodes)
@@ -125,18 +125,12 @@ void URPGGraphNodeBase::SyncPin()
 
         NodeMap.Add(Node->NodeGuid, Node);
 
-        for (UEdGraphPin* Pin : Node->Pins)
-        {
-            if (Pin)
-            {
-                PinMap.Add(Pin->PinId, Pin);
-            }
-        }
+
     }
 
     for (const FPinConnectionData& Connection : SavedConnections)
     {
-        UEdGraphPin* FromPin = PinMap.FindRef(Connection.FromPinId);
+        UEdGraphPin* FromPin = FindPinById(Connection.FromPinId);
         UEdGraphNode* ToNode = NodeMap.FindRef(Connection.ToNodeId);
 
         if (!FromPin || !ToNode)
@@ -193,7 +187,7 @@ UK2Node_CustomEvent* URPGGraphNodeBase::CreateOrFocusCustomEvent(FName EventName
         }
     }
 
-    const FScopedTransaction Transaction(NSLOCTEXT("Narrative", "CreateCustomEvent", "Create Custom Event"));
+    const FScopedTransaction Transaction(NSLOCTEXT("RPGGraphEditor", "CreateCustomEvent", "Create Custom Event"));
 
     Blueprint->Modify();
     EventGraph->Modify();
@@ -279,4 +273,22 @@ FName URPGGraphNodeBase::CreateCallableBindingName() const
 FText URPGGraphNodeBase::CreateCallableBindingComment() const
 {
     return FText();
+}
+bool URPGGraphNodeBase::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
+{
+    const auto* RPGSchema = Cast<URPGGraphSchema>(Schema);
+    return RPGSchema && RPGSchema->SupportsNodeClass(GetClass());
+}
+
+void URPGGraphNodeBase::PrepareForCopying()
+{
+    Super::PrepareForCopying();
+    if (NodeInfoObject) { NodeInfoObject->Rename(nullptr, this, REN_DontCreateRedirectors | REN_NonTransactional); }
+}
+
+void URPGGraphNodeBase::PostPasteNode()
+{
+    Super::PostPasteNode();
+    SavedConnections.Reset();
+    for (UEdGraphPin* Pin : Pins) { if (Pin) { Pin->PinId = FGuid::NewGuid(); } }
 }

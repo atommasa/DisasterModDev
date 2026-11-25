@@ -82,11 +82,23 @@ protected:
 
     virtual FLinearColor GetTitleColor() const { return TitleColor; }
 
+    virtual float GetTitleColorDesaturation() const { return 0.2f; }
+
     virtual FLinearColor GetBackgroundColor() const { return BackgroundColor; }
 
     virtual void HandleNodeInfoPropertyChanged() { UpdateGraphNode(); }
-    virtual void BindNodeInfoChanged() {}
-    virtual void UnbindNodeInfoChanged() {}
+    virtual void BindNodeInfoChanged();
+    virtual void UnbindNodeInfoChanged();
+
+private:
+    void ObjectPropertyChanged(UObject* Object, FPropertyChangedEvent& Event);
+    void ObjectTransacted(UObject* Object, const class FTransactionObjectEvent& Event);
+    bool IsPresentedObject(const UObject* Object) const;
+
+private:
+    TWeakObjectPtr<UObject> BoundPayload;
+    FDelegateHandle PropertyChangedHandle;
+    FDelegateHandle TransactedHandle;
 
 protected:
     FText NodeTitle;

@@ -59,3 +59,22 @@ public:
     FGameZonePresentationSnapshot LastSnapshot;
     FGameZoneMapTextureResult LastResult;
 };
+
+UCLASS()
+class UGameZoneArrivalTestReceiver : public UObject
+{
+	GENERATED_BODY()
+
+public:
+	UFUNCTION()
+	void HandleArrival(const FGameZoneArrival& Arrival, APlayerController* PlayerController)
+	{
+		++ReadyCount;
+		ArrivalId = Arrival.ArrivalId;
+		Controller = PlayerController;
+	}
+
+	int32 ReadyCount = 0;
+	FGuid ArrivalId;
+	TWeakObjectPtr<APlayerController> Controller;
+};

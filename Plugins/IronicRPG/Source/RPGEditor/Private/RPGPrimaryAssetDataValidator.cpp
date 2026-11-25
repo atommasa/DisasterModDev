@@ -8,6 +8,7 @@
 #include "Assets/RPGAssetManager.h"
 #include "Assets/RPGPrimaryAsset.h"
 #include "Characters/CharacterAsset.h"
+#include "Characters/CharacterAppearanceAsset.h"
 #include "Items/ItemAsset.h"
 #include "Levels/GameZoneAsset.h"
 #include "Levels/MapMarkerTypeAsset.h"
@@ -20,9 +21,11 @@ namespace
 {
 	bool IsSupportedNativeOwner(const URPGPrimaryAsset& Asset)
 	{
-		const UClass* Class = Asset.GetClass();
+		if (Asset.UsesBlueprintAssets()) { return Asset.GetAssetOwner() != nullptr; }
+		const UClass* Class = Asset.GetAssetTypeClass();
 		return Class == UGameZoneAsset::StaticClass() || Class == UCharacterAsset::StaticClass() || Class == UItemAsset::StaticClass()
-			|| Class == UAbilityAsset::StaticClass() || Class == USubGameZoneAsset::StaticClass() || Class == UMapMarkerTypeAsset::StaticClass();
+			|| Class == UAbilityAsset::StaticClass() || Class == USubGameZoneAsset::StaticClass() || Class == UMapMarkerTypeAsset::StaticClass()
+			|| Class == UCharacterAppearanceAsset::StaticClass();
 	}
 
 	bool HasValidConfiguration(const URPGPrimaryAsset& Asset)
@@ -32,7 +35,7 @@ namespace
 		const FName Type = Asset.GetAssetType();
 		const FName Prefix = Asset.GetAssetIdPrefix();
 		if (!Manager || Settings->NumericLen < 1 || Settings->NumericLen > 9 || Settings->MaxPrefixLen < 1 || Prefix.IsNone()
-			|| Prefix.ToString().Len() > Settings->MaxPrefixLen || Manager->GetAssetTypeClass(Type) != Asset.GetClass()
+			|| Prefix.ToString().Len() > Settings->MaxPrefixLen || Manager->GetAssetTypeClass(Type) != Asset.GetAssetTypeClass()
 			|| Manager->GetIdPrefix(Type) != Prefix || Manager->GetIdTypeFromPrefix(Prefix) != Type)
 		{
 			return false;
@@ -40,8 +43,9 @@ namespace
 
 		FPrimaryAssetTypeInfo TypeInfo;
 		const FString PackageName = Asset.GetOutermost()->GetName();
-		const FString SupportedRoot = TEXT("/Game/DataAssets/") + Type.ToString() + TEXT("/");
-		return Manager->GetPrimaryAssetTypeInfo(Type, TypeInfo) && !TypeInfo.bHasBlueprintClasses && TypeInfo.AssetBaseClassLoaded == Asset.GetClass()
+		const FString SupportedRoot = Asset.UsesBlueprintAssets() ? TEXT("/Game/") : TEXT("/Game/DataAssets/") + Type.ToString() + TEXT("/");
+		return Manager->GetPrimaryAssetTypeInfo(Type, TypeInfo) && TypeInfo.bHasBlueprintClasses == Asset.UsesBlueprintAssets() &&
+			TypeInfo.AssetBaseClassLoaded == Asset.GetAssetTypeClass()
 			&& PackageName.StartsWith(SupportedRoot) && TypeInfo.AssetScanPaths.ContainsByPredicate([&PackageName](const FString& Path)
 			{
 				return PackageName == Path || PackageName.StartsWith(Path.EndsWith(TEXT("/")) ? Path : Path + TEXT("/"));
@@ -74,7 +78,7 @@ namespace
 	FRPGPrimaryAssetValidationSubject MakeSubject(const URPGPrimaryAsset& Asset)
 	{
 		FRPGPrimaryAssetValidationSubject Subject;
-		Subject.AssetPath = FSoftObjectPath(&Asset);
+		Subject.AssetPath = FSoftObjectPath(Asset.GetAssetOwner());
 		Subject.ClaimedId = Asset.GetId().Id;
 		Subject.ExpectedPrefix = Asset.GetAssetIdPrefix();
 		Subject.NumericLength = GetDefault<URPGSettings>()->NumericLen;
@@ -144,15 +148,17 @@ bool URPGPrimaryAssetDataValidator::ShouldRequireClaim(const EDataValidationUsec
 
 bool URPGPrimaryAssetDataValidator::CanValidateAsset_Implementation(const FAssetData&, UObject* InObject, FDataValidationContext&) const
 {
-	const URPGPrimaryAsset* Asset = Cast<URPGPrimaryAsset>(InObject);
-	return Asset && Asset->IsAsset() && !Asset->IsTemplate() && !Asset->HasAnyFlags(RF_Transient)
+	const URPGPrimaryAsset* Asset = URPGPrimaryAsset::ResolveDefinition(InObject);
+	const UObject* Owner = Asset ? Asset->GetAssetOwner() : nullptr;
+	return Owner && Owner->IsAsset() && !Owner->IsTemplate() && !Owner->HasAnyFlags(RF_Transient)
 		&& !Asset->GetOutermost()->HasAnyPackageFlags(PKG_PlayInEditor);
 }
 
 EDataValidationResult URPGPrimaryAssetDataValidator::ValidateLoadedAsset_Implementation(const FAssetData&, UObject* InAsset,
 	FDataValidationContext& Context)
 {
-	URPGPrimaryAsset* Asset = CastChecked<URPGPrimaryAsset>(InAsset);
+	URPGPrimaryAsset* Asset = URPGPrimaryAsset::ResolveDefinition(InAsset);
+	check(Asset);
 	TMap<FSoftObjectPath, FName> WorkspaceOwners;
 	const FRPGIdClaimResult Snapshot = RPGIdClaimPrivate::ReadOwners(WorkspaceOwners);
 	const FRPGPrimaryAssetValidationResult Result = BuildValidationResult(MakeSubject(*Asset), WorkspaceOwners,

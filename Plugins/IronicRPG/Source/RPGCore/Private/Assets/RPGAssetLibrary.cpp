@@ -3,34 +3,48 @@
 
 #include "Assets/RPGAssetLibrary.h"
 #include "Assets/RPGAssetMacros.h"
+#include "Engine/World.h"
 
 DEFINE_LOG_CATEGORY(LogRPGAssetLibrary);
 
-FRPGVoidCoroutine URPGAssetLibrary::LoadAssetsByRPGIdAsync(UObject* WorldContextObject, TArray<FRPGId> Id, TArray<FName> Bundles, TSubclassOf<URPGPrimaryAsset> AssetClass, TArray<URPGPrimaryAsset*>& LoadedAssets, FLatentActionInfo LatentInfo)
+namespace
 {
-	LoadedAssets.Empty();
-	const auto LoadResult = co_await LoadAssetArrayByRPGIdsAsync(Id, Bundles);
-
-	if (!LoadResult.IsSuccess())
+	FRPGVoidCoroutine LoadAssetsForBlueprint(UObject* WorldContextObject, TArray<FRPGId> Ids, TArray<FName> Bundles,
+		TSubclassOf<URPGPrimaryAsset> AssetClass, TArray<URPGPrimaryAsset*>& LoadedAssets, FLatentActionInfo LatentInfo)
 	{
-		co_return;
-	}
-
-	if (!AssetClass)
-	{
-		LoadedAssets = LoadResult.Value;
-		co_return;
-	}
-
-	for (URPGPrimaryAsset* Result : LoadResult.Value)
-	{
-		if (Result && Result->IsA(AssetClass))
+		const TWeakObjectPtr<UObject> CallbackTarget(LatentInfo.CallbackTarget);
+		const bool bHasCallbackTarget = LatentInfo.CallbackTarget != nullptr;
+		LoadedAssets.Reset();
+		const auto LoadResult = co_await URPGAssetLibrary::LoadAssetArrayByRPGIdsAsync(Ids, Bundles);
+		if (!LoadResult.IsSuccess() || (bHasCallbackTarget && !CallbackTarget.IsValid()))
 		{
-			LoadedAssets.Add(Result);
+			co_return;
+		}
+
+		for (URPGPrimaryAsset* Result : LoadResult.Value)
+		{
+			if (Result && (!AssetClass || Result->IsA(AssetClass)))
+			{
+				LoadedAssets.Add(Result);
+			}
 		}
 	}
+}
 
-	co_return;
+FRPGVoidCoroutine URPGAssetLibrary::LoadAssetsByRPGIdAsync(UObject* WorldContextObject, TArray<FRPGId> Id, TArray<FName> Bundles,
+	TSubclassOf<URPGPrimaryAsset> AssetClass, TArray<URPGPrimaryAsset*>& LoadedAssets, FLatentActionInfo LatentInfo)
+{
+	UObject* Context = IsValid(WorldContextObject) ? WorldContextObject : LatentInfo.CallbackTarget.Get();
+	UWorld* World = IsValid(Context) ? Context->GetWorld() : nullptr;
+	// A Blueprint latent call site shares its output storage while the action is pending.
+	if (World && IsValid(LatentInfo.CallbackTarget) &&
+		World->GetLatentActionManager().FindExistingAction<FPendingLatentAction>(LatentInfo.CallbackTarget, LatentInfo.UUID))
+	{
+		return {};
+	}
+
+	Id.RemoveAll([](const FRPGId& ItemId) { return !ItemId.ToPrimaryAssetId().IsValid(); });
+	return LoadAssetsForBlueprint(Context, MoveTemp(Id), MoveTemp(Bundles), AssetClass, LoadedAssets, LatentInfo);
 }
 
 TSharedPtr<FStreamableHandle> URPGAssetLibrary::LoadAssetByRPGIdAsync(const FRPGId& Id, const TArray<FName>& Bundles, TFunction<void(URPGPrimaryAsset*)> OnResult)
@@ -137,23 +151,38 @@ TSharedPtr<FStreamableHandle> URPGAssetLibrary::LoadAssetArrayByRPGIdsAsync(cons
 	return Handle;
 }
 
+bool URPGAssetLibrary::IsValidRPGId(FRPGId Id)
+{
+	return Id.IsValid();
+}
+
+FName URPGAssetLibrary::Conv_RPGIdToName(FRPGId Id)
+{
+	return Id.Id;
+}
+
+FString URPGAssetLibrary::Conv_RPGIdToString(FRPGId Id)
+{
+	return Id.ToString();
+}
+
 URPGPrimaryAsset* URPGAssetLibrary::LoadAssetByRPGId(const FRPGId& Id)
 {
-	// Check if the asset is already loaded
-	if (URPGPrimaryAsset* ExistingAsset = Cast<URPGPrimaryAsset>(GET_ASSET_BY_RPGID(Id)))
+	const FPrimaryAssetId PrimaryAssetId = Id.ToPrimaryAssetId();
+	if (!PrimaryAssetId.IsValid()) { return nullptr; }
+
+	UAssetManager& AssetManager = UAssetManager::Get();
+	if (URPGPrimaryAsset* ExistingAsset = AssetManager.GetPrimaryAssetObject<URPGPrimaryAsset>(PrimaryAssetId))
 	{
 		return ExistingAsset;
 	}
 
-	const FPrimaryAssetId PrimaryAssetId(FPrimaryAssetType(FName(Id.GetIdTypeString())), Id.Id);
-
-	// Synchronously load the asset
-	if (TSharedPtr<FStreamableHandle> Handle = UAssetManager::Get().LoadPrimaryAsset(PrimaryAssetId))
+	if (TSharedPtr<FStreamableHandle> Handle = AssetManager.LoadPrimaryAsset(PrimaryAssetId))
 	{
 		Handle->WaitUntilComplete();
 	}
 
-	return Cast<URPGPrimaryAsset>(UAssetManager::Get().GetPrimaryAssetObject(PrimaryAssetId));
+	return AssetManager.GetPrimaryAssetObject<URPGPrimaryAsset>(PrimaryAssetId);
 }
 
 void URPGAssetLibrary::LoadAssetArrayByRPGIds(const TArray<FRPGId>& Ids, OUT TArray<URPGPrimaryAsset*>& OutAssets)

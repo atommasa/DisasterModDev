@@ -90,7 +90,7 @@ TSharedRef<SWidget> SRPGGraphNodeBase::CreateNodeTitleWidget()
 {
 	return SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("Graph.Node.TitleBackground"))
-		.BorderBackgroundColor(GetTitleColor().Desaturate(0.2f))
+		.BorderBackgroundColor(GetTitleColor().Desaturate(GetTitleColorDesaturation()))
 		.Padding(FMargin(15, 2))
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Center)
@@ -172,4 +172,40 @@ TSharedRef<SWidget> SRPGGraphNodeBase::CreateNodeNodeCenterContent()
 		.BorderImage(FAppStyle::GetBrush("NoBorder"))
 		.HAlign(HAlign_Fill)
 		.VAlign(VAlign_Fill);
+}
+
+void SRPGGraphNodeBase::BindNodeInfoChanged()
+{
+    const auto* Node = Cast<URPGGraphNodeBase>(GraphNode);
+    BoundPayload = Node ? Node->GetNodeInfoObject() : nullptr;
+    if (!PropertyChangedHandle.IsValid())
+    {
+        PropertyChangedHandle = FCoreUObjectDelegates::OnObjectPropertyChanged.AddSP(this, &SRPGGraphNodeBase::ObjectPropertyChanged);
+        TransactedHandle = FCoreUObjectDelegates::OnObjectTransacted.AddSP(this, &SRPGGraphNodeBase::ObjectTransacted);
+    }
+}
+
+void SRPGGraphNodeBase::UnbindNodeInfoChanged()
+{
+    FCoreUObjectDelegates::OnObjectPropertyChanged.Remove(PropertyChangedHandle);
+    FCoreUObjectDelegates::OnObjectTransacted.Remove(TransactedHandle);
+    PropertyChangedHandle.Reset();
+    TransactedHandle.Reset();
+    BoundPayload.Reset();
+}
+
+bool SRPGGraphNodeBase::IsPresentedObject(const UObject* Object) const
+{
+    return Object && (Object == GraphNode || Object == BoundPayload.Get() ||
+        (BoundPayload.IsValid() && Object->IsIn(BoundPayload.Get())));
+}
+
+void SRPGGraphNodeBase::ObjectPropertyChanged(UObject* Object, FPropertyChangedEvent&)
+{
+    if (IsPresentedObject(Object)) { HandleNodeInfoPropertyChanged(); }
+}
+
+void SRPGGraphNodeBase::ObjectTransacted(UObject* Object, const FTransactionObjectEvent&)
+{
+    if (IsPresentedObject(Object)) { HandleNodeInfoPropertyChanged(); }
 }

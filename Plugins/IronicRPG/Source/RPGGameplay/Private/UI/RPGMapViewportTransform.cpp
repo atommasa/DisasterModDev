@@ -43,6 +43,19 @@ FVector2D FRPGMapViewportTransform::ProjectNorthUpWorldOffset(const FVector& Wor
     return FVector2D(-WorldOffset.X, -WorldOffset.Y) * LocalUnitsPerWorldUnit;
 }
 
+bool FRPGMapViewportTransform::TryGetNorthUpAngle(float WorldYaw, float& OutAngle)
+{
+    OutAngle = 0.0f;
+    if (!FMath::IsFinite(WorldYaw))
+    {
+        return false;
+    }
+
+    // A source icon pointing up has zero rotation when facing world +Y; world +X faces left.
+    OutAngle = FRotator::NormalizeAxis(WorldYaw - 90.0f);
+    return true;
+}
+
 FRPGMapMarkerPlacement FRPGMapViewportTransform::PlaceMarker(
     const FVector& MarkerWorldLocation,
     const FVector2D& MarkerHalfExtent,

@@ -12,6 +12,7 @@
 #include "Characters/CharacterAsset.h"
 #include "SaveGame/Saveable.h"
 #include "Characters/CharacterDataTypes.h"
+#include "CharacterSaveModule.h"
 #include "DataTypes/RPGId.h"
 #include "CharacterSubsystem.generated.h"
 
@@ -19,6 +20,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogCharacterSubsystem, Log, All);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnPartyReady);
 DECLARE_MULTICAST_DELEGATE(FOnPartyConstructed);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnCharacterRosterChanged);
 
 class URPGPrimaryAsset;
 class UCharacterAsset;
@@ -32,7 +34,19 @@ enum class EPartyOperationResult : uint8
 	CharacterUnavailable UMETA(DisplayName = "Character Unavailable"),
 	PartyFull UMETA(DisplayName = "Party Full"),
 	AlreadyInParty UMETA(DisplayName = "Already In Party"),
-	NotInParty UMETA(DisplayName = "Not In Party")
+	NotInParty UMETA(DisplayName = "Not In Party"),
+	RequiredPartyMember UMETA(DisplayName = "Required Party Member"),
+	NoPlayablePartyMember UMETA(DisplayName = "No Playable Party Member")
+};
+
+// UI projection of roster eligibility and party requirements.
+UENUM(BlueprintType)
+enum class ECharacterRosterPresentation : uint8
+{
+	Locked,
+	TemporarilyAway,
+	Recruitable,
+	RequiredInParty
 };
 
 UENUM(BlueprintType)
@@ -70,9 +84,13 @@ public:
 	// And it is not "Authority Data", so we recommend that you only use it for loading and saving
 	// The actual runtime data is owned by the character itself
 	// Or you should call SavePartyMembersDataToMap() to sync the data with all character assets in the game
+	// Equipment is the exception: its persistent configuration is authoritative here.
 	UPROPERTY(BlueprintReadWrite, Category = "Character")
 	TMap<FRPGId, FCharacterSaveData> CharacterDataMap;
 
+	FSimpleMulticastDelegate OnCharacterDataRestored;
+
+public:
 	// Save a single character's data to CharacterDataMap
 	UFUNCTION(BlueprintCallable)
 	virtual void SaveCharacterDataToMap(ABaseCharacter* Instance);
@@ -80,6 +98,9 @@ public:
 	// Save all party members' data to CharacterDataMap
 	UFUNCTION(BlueprintCallable)
 	virtual void SavePartyMembersDataToMap();
+
+	// These narrow data operations never reinitialize a character.
+	bool SetCharacterEquipment(FRPGId CharacterId, const FEquipmentSaveData& Equipment);
 
 	// Modify the character data of multiple characters by applying a gameplay effect
 	// Only modifies the data in CharacterDataMap, does not affect the actual character instances
@@ -91,20 +112,25 @@ public:
 	//  Instance Layer
 	// =================
 
-public:
+protected:
 	// Instances of characters currently in the game
-	UPROPERTY(BlueprintReadOnly, Category = "Character")
-	TMap<FGuid, TObjectPtr<ABaseCharacter>> InstanceCharacters;
+	mutable TMap<FGuid, TWeakObjectPtr<ABaseCharacter>> InstanceCharacters;
 
+public:
 	UFUNCTION(BlueprintCallable)
 	void AddInstanceCharacter(ABaseCharacter* Character);
 
-	// Set the availability status of a character
-	UFUNCTION(BlueprintCallable)
-	void SetCharacterAvailability(const FRPGId& Id, const ECharacterAvailabilityStatus Status);
+	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
+	bool RegisterCharacter(ABaseCharacter* Character);
 
-	UFUNCTION(BlueprintCallable)
-	bool IsAvailable(const FRPGId& Id) const;
+	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
+	void UnregisterCharacter(ABaseCharacter* Character);
+
+	UFUNCTION(BlueprintPure, Category = "RPG|Character")
+	ABaseCharacter* FindCharacterByInstanceId(const FGuid& InstanceId) const;
+
+	UFUNCTION(BlueprintPure, Category = "RPG|Character")
+	TArray<ABaseCharacter*> FindCharactersById(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
 
 	/**
 	 * Use a RPGId to spawn a character
@@ -118,13 +144,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta = (Latent, LatentInfo = "LatentInfo", InternalUseParam = "ReturnValue",
 		DeterminesOutputType = "CharacterClass", DynamicOutputParam = "OutCharacter"))
 	FRPGVoidCoroutine SpawnCharacterAsync(
-		FRPGId Id,
+		UPARAM(meta=(IdType="Character")) FRPGId Id,
 		TSubclassOf<ABaseCharacter> CharacterClass,
 		FVector Location,
 		FRotator Rotation,
 		ABaseCharacter*& OutCharacter,
 		FLatentActionInfo LatentInfo
 	);
+
+public:
+	// C++ scene spawning entry point. Does not add the actor to the player party.
+	TRPGCoroutine<TRPGAsyncResult<ABaseCharacter*>> SpawnSceneCharacterAsync(
+		FRPGId Id, TSubclassOf<ABaseCharacter> CharacterClass, FVector Location, FRotator Rotation);
 
 private:
 	// C++ core coroutine. Returns only after the actor has been fully initialized.
@@ -167,12 +198,22 @@ public:
 	virtual void PartyTravelEnd();
 
 private:
-	TRPGCoroutine<TRPGAsyncResult<>> InitializeCharacterAndWait(UCharacterAsset* Asset, FGuid InGuid);
+	void HandleCharacterReady(ABaseCharacter* Character);
+	void PruneInvalidCharacters() const;
 	void DespawnCharacterInstance(const FGuid& Guid);
+
+private:
+	FDelegateHandle CharacterReadyHandle;
+	FDelegateHandle CharacterEndingPlayHandle;
 
 	bool bIsSpawningPartyMembers = false;
 
 	bool bPartyTeleportDone = false;
+
+	TMap<FRPGId, FCharacterRosterState> CharacterRoster;
+	TSet<FRPGId> RequiredPartyMemberIds;
+	// The player's edits remain separate from the live party until confirmation.
+	TOptional<TArray<FRPGId>> PendingPartyMembers;
 
 	// Reject delayed preload callbacks from an older LoadGame request.
 	uint32 LoadRequestSerial = 0;
@@ -189,7 +230,7 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "Character|Party")
 	float SpawnRotationOffset = 60.0f;
 
-public: // Party Functions
+protected:
 	UPROPERTY(BlueprintReadOnly, Category = "Character|Party")
 	int32 PlayerPartyIndex;
 
@@ -205,6 +246,34 @@ public: // Party Functions
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character|Party", meta = (ClampMin = 0.0f))
 	float SwitchCharacterDuration = 1.f;
 
+public: // Party Functions
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
+	FCharacterRosterState GetCharacterRosterState(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
+
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
+	ECharacterRosterPresentation GetCharacterRosterPresentation(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster")
+	bool UnlockCharacter(UPARAM(meta=(IdType="Character")) FRPGId Id);
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster")
+	bool EndCharacterTemporaryLeave(UPARAM(meta=(IdType="Character")) FRPGId Id);
+
+	// Mark a character already in the party as required, or release that requirement.
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster")
+	bool SetPartyMemberRequired(UPARAM(meta=(IdType="Character")) FRPGId Id, bool bRequired);
+
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
+	bool IsPartyMemberRequired(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
+
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
+	bool CanEditPartyMembership(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster", meta=(Latent, LatentInfo="LatentInfo", InternalUseParam="ReturnValue"))
+	FRPGVoidCoroutine BeginCharacterTemporaryLeave(UPARAM(meta=(IdType="Character")) FRPGId Id, bool bReleaseRequirement, bool& bSuccess, FLatentActionInfo LatentInfo);
+
+	TRPGCoroutine<TRPGAsyncResult<>> BeginCharacterTemporaryLeaveAsync(FRPGId Id, bool bReleaseRequirement = false);
+
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
 	TArray<FRPGId> GetPartyMembers() const;
 
@@ -215,15 +284,20 @@ public: // Party Functions
 	TArray<ABaseCharacter*> GetPartyMemberInstances() const;
 
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
-	ABaseCharacter* GetPartyMemberInstanceById(const FRPGId& Id) const;
+	ABaseCharacter* GetPartyMemberInstanceById(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
 
-	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta=(Latent, LatentInfo = "LatentInfo", InternalUseParam = "ReturnValue"))
+	// Attach an initialized actor to its existing empty party slot without changing the roster.
+	UFUNCTION(BlueprintCallable, Category="RPG|Character")
+	bool AttachPartyMemberInstance(ABaseCharacter* Character);
+
+	// Compatibility entry point for the existing party menu Blueprint.
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit", meta=(Latent, LatentInfo="LatentInfo", InternalUseParam="ReturnValue"))
 	FRPGVoidCoroutine SpawnPartyMembersAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode, FLatentActionInfo LatentInfo);
 
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta=(Latent, LatentInfo = "LatentInfo", InternalUseParam = "ReturnValue"))
 	FRPGVoidCoroutine SpawnNewPartyMembersAsync(TArray<FRPGId> NewParty, FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode, FLatentActionInfo LatentInfo);
 
-	// C++ core coroutines. These retain typed results so failures are not lost by WhenAll.
+	// Rebuild the committed party for Travel, or explicitly replace it for gameplay.
 	TRPGCoroutine<TRPGAsyncResult<>> SpawnPartyMembersCoreAsync(
 		FVector Location,
 		FRotator Rotation,
@@ -234,7 +308,9 @@ public: // Party Functions
 		TArray<FRPGId> NewParty,
 		FVector Location,
 		FRotator Rotation,
-		ESpawnPartyMode SpawnPartyMode
+		ESpawnPartyMode SpawnPartyMode,
+		TFunction<bool()> CanCommit = {},
+		bool bTeleportExistingParty = true
 	);
 
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
@@ -249,25 +325,38 @@ public: // Party Functions
 
 	void RemovePartyMemberByIndex(const int32 Index);
 
-	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta = (ExpandEnumAsExecs = Result, AdvancedDisplay = 3))
-	void AddPartyMember(EPartyOperationResult& Result, const FRPGId& Id, const int32 Index = -1);
+	// These operations only edit the player's draft. Confirm validates and applies it.
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit", meta=(ExpandEnumAsExecs=Result, AdvancedDisplay=3))
+	void AddPartyMember(EPartyOperationResult& Result, UPARAM(meta=(IdType="Character")) FRPGId Id, const int32 Index = -1);
 
-	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta = (ExpandEnumAsExecs = Result, AdvancedDisplay = 3))
-	void RemovePartyMember(EPartyOperationResult& Result, const FRPGId& Id);
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit", meta=(ExpandEnumAsExecs=Result, AdvancedDisplay=3))
+	void RemovePartyMember(EPartyOperationResult& Result, UPARAM(meta=(IdType="Character")) FRPGId Id);
 
-	UFUNCTION(BlueprintCallable, Category = "RPG|Character", meta = (ExpandEnumAsExecs = Result, AdvancedDisplay = 3))
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit", meta=(ExpandEnumAsExecs=Result, AdvancedDisplay=3))
 	void RemovePartyMemberByIndex(EPartyOperationResult& Result, const int32 Index);
 
-	UFUNCTION(BlueprintPure, Category = "RPG|Character")
-	bool IsPartyMember(const FRPGId& Id) const;
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Party Edit")
+	TArray<FRPGId> GetPartyEditMembers() const;
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit")
+	void DiscardPartyEdit();
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Party Edit", meta=(Latent, LatentInfo="LatentInfo", InternalUseParam="ReturnValue"))
+	FRPGVoidCoroutine ConfirmPartyEdit(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
+		EPartyOperationResult& Result, FLatentActionInfo LatentInfo);
+
+	TRPGCoroutine<EPartyOperationResult> ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode);
 
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
-	int32 GetPartyIndexById(const FRPGId& Id) const;
+	bool IsPartyMember(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
+
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Party Edit", meta=(DisplayName="Get Party Edit Index by ID"))
+	int32 GetPartyIndexById(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
 
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
-	bool CanJoinParty(const FRPGId& Id) const;
+	bool CanJoinParty(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
 
-	UFUNCTION(BlueprintPure, Category = "RPG|Character")
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Party Edit", meta=(DisplayName="Is Party Edit Empty"))
 	bool IsPartyEmpty() const;
 
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
@@ -283,10 +372,18 @@ public: // Party Functions
 	void SwitchPlayerCharacterByIndex(const int32 Index, const float DurationOverridden = -1.0f);
 
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
-	void SwitchPlayerCharacterById(const FRPGId& Id, const float DurationOverridden = -1.0f);
+	void SwitchPlayerCharacterById(UPARAM(meta=(IdType="Character")) FRPGId Id, const float DurationOverridden = -1.0f);
 
 private:
+	TRPGCoroutine<TRPGAsyncResult<>> RebuildPartyAsync(TArray<FRPGId> NewParty, FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
+		TFunction<bool()> CanCommit, bool bTeleportExistingParty, FRPGId LeavingId, bool bConfirmingPartyEdit = false);
+	const TArray<FRPGId>& GetEditedPartyMembers() const;
+	EPartyOperationResult ValidateParty(const TArray<FRPGId>& Members, const FRPGId& LeavingId = FRPGId()) const;
 	void UpdatePossessedCharacter(ABaseCharacter* NewCharacter, const FVector& Position, const FRotator& Rotation);
+
+public:
+	UPROPERTY(BlueprintAssignable, Category="RPG|Character|Roster")
+	FOnCharacterRosterChanged OnCharacterRosterChanged;
 
 public: // ISaveable
 	virtual FName GetSaveModuleType() const override;

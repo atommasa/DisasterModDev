@@ -58,6 +58,14 @@ public:
 	virtual void ShutdownModule() override;
 
 private:
+	void RegisterDialogueCompileListener();
+
+private:
 	TSharedPtr<FSlateStyleSet> _StyleSet = nullptr;
 	TSharedPtr<struct FNarrativePinFactory> _PinFactory = nullptr;
+	FDelegateHandle DialoguePropertyChangedHandle;
+	FDelegateHandle DialogueCompiledHandle;
+	FDelegateHandle DialogueEngineInitHandle;
+	FDelegateHandle SubtitleTrackEditorHandle;
+	FDelegateHandle NarrativeMarkEditorHandle;
 };

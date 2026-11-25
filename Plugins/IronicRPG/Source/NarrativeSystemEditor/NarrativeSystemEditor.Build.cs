@@ -61,6 +61,7 @@ public class NarrativeSystemEditor : ModuleRules
                 "LevelSequence",
 				"MovieScene",
 				"MovieSceneTracks",
+				"Sequencer",
             }
 			);
 		

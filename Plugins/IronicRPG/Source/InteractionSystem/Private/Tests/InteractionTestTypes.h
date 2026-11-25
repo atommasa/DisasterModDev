@@ -21,6 +21,9 @@ public:
 	UFUNCTION()
 	void HandleCompleted(FGuid RequestId, const FInteractionResult& Result);
 
+	UFUNCTION()
+	void HandleViewChanged(const FInteractionViewSnapshot& Snapshot);
+
 public:
 	int32 RequestCount = 0;
 	int32 CompletionCount = 0;
@@ -28,4 +31,14 @@ public:
 	FGameplayTag LastActionTag;
 	FInteractionResult LastResult;
 	TWeakObjectPtr<UInteractableComponent> LastInteractable;
+	TWeakObjectPtr<AActor> RemoveConditionTagWhenPending;
+};
+
+UCLASS()
+class UInteractionTestCondition : public URPGCondition
+{
+	GENERATED_BODY()
+
+public:
+	virtual bool ExecuteCondition_Implementation() const override;
 };

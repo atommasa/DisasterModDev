@@ -505,9 +505,12 @@ RPGIdReferencePrivate::FRPGIdBlueprintEvidence RPGIdReferencePrivate::ExtractBlu
 	GetObjectsWithOuter(&Blueprint, NestedObjects, EGetObjectsFlags::IncludeNestedObjects);
 	GetObjectsWithOuter(GeneratedClass, NestedObjects, EGetObjectsFlags::IncludeNestedObjects);
 	TSet<const UObject*> ScannedTemplates;
+	const auto* PrimaryDefinition = URPGPrimaryAsset::ResolveDefinition(&Blueprint);
+	const bool bOwnedDefinitions = PrimaryDefinition && PrimaryDefinition->UsesBlueprintAssets();
 	for (const UObject* Object : NestedObjects)
 	{
-		if (!IsValid(Object) || Object == ClassDefaultObject || Object->IsA<UClass>() || !Object->IsTemplate()
+		// Custom Primary Asset graphs also own serialized node payloads and objectives which are not UObject templates.
+		if (!IsValid(Object) || Object == ClassDefaultObject || Object->IsA<UClass>() || (!Object->IsTemplate() && !bOwnedDefinitions)
 			|| ScannedTemplates.Contains(Object))
 		{
 			continue;

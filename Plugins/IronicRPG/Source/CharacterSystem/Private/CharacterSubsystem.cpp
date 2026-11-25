@@ -11,6 +11,7 @@
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Characters/CharacterControlComponent.h"
 #include "Characters/Components/CombatComponent.h"
+#include "Characters/CombatSignalSubsystem.h"
 
 #include "Camera/RPGPlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
@@ -22,11 +23,24 @@
 #include "Helpers/RPGHelperMacros.h"
 #include "Assets/RPGAssetLibrary.h"
 
+namespace
+{
+	void NotifyPartyCombatContext(UWorld* World)
+	{
+		if (World)
+		{
+			if (UCombatSignalSubsystem* Signals = World->GetSubsystem<UCombatSignalSubsystem>()) { Signals->NotifyCombatContextChanged(); }
+		}
+	}
+}
+
 DEFINE_LOG_CATEGORY(LogCharacterSubsystem);
 
 void UCharacterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
+	CharacterReadyHandle = ABaseCharacter::OnCharacterReady.AddUObject(this, &UCharacterSubsystem::HandleCharacterReady);
+	CharacterEndingPlayHandle = ABaseCharacter::OnCharacterEndingPlay.AddUObject(this, &UCharacterSubsystem::UnregisterCharacter);
 
 	// Load settings
 	const UCharacterSystemSettings* Settings = GetDefault<UCharacterSystemSettings>();
@@ -40,24 +54,20 @@ void UCharacterSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UCharacterSubsystem::Deinitialize()
 {
-	// Clean up all character instances
-	for (TPair<FGuid, TObjectPtr<ABaseCharacter>> Pair : InstanceCharacters)
-	{
-		if (Pair.Value)
-		{
-			UE_LOG(LogCharacterSubsystem, Log, TEXT("Destroying character instance: %s"), *Pair.Value->GetName());
-			Pair.Value->Destroy();
-		}
-	}
-
+	++LoadRequestSerial;
+	ABaseCharacter::OnCharacterReady.Remove(CharacterReadyHandle);
+	ABaseCharacter::OnCharacterEndingPlay.Remove(CharacterEndingPlayHandle);
 	InstanceCharacters.Empty();
+	Super::Deinitialize();
 }
 
 void UCharacterSubsystem::SaveCharacterDataToMap(ABaseCharacter* Instance)
 {
-	if (Instance && CharacterDataMap.Contains(Instance->GetId()))
+	if (IsValid(Instance) && Instance->UsesCharacterDataMap() && Instance->IsCharacterDataInitialized() && CharacterDataMap.Contains(Instance->GetId()))
 	{
 		FCharacterSaveData Data = Instance->GetCharacterData();
+		// Equipment remains authoritative in the data layer while old Pawns retire after a load.
+		Data.Equipment = CharacterDataMap.FindChecked(Instance->GetId()).Equipment;
 		Data.bIsSaveData = true; // Mark as save data
 
 		CharacterDataMap[Instance->GetId()] = Data;
@@ -68,8 +78,20 @@ void UCharacterSubsystem::SavePartyMembersDataToMap()
 {
 	for (const FGuid& Guid : PartyMemberGuids)
 	{
-		SaveCharacterDataToMap(InstanceCharacters.FindRef(Guid));
+		SaveCharacterDataToMap(InstanceCharacters.FindRef(Guid).Get());
 	}
+}
+
+bool UCharacterSubsystem::SetCharacterEquipment(FRPGId CharacterId, const FEquipmentSaveData& Equipment)
+{
+	FCharacterSaveData* Data = CharacterDataMap.Find(CharacterId);
+	if (!Data) { return false; }
+	Data->Equipment = Equipment;
+	for (ABaseCharacter* Character : FindCharactersById(CharacterId))
+	{
+		if (Character->UsesCharacterDataMap()) { Character->SetEquipmentData(Equipment); }
+	}
+	return true;
 }
 
 void UCharacterSubsystem::ModifyCharactersData(const TArray<FRPGId>& Ids, UGameplayEffect* Effect, const float Level)
@@ -91,7 +113,7 @@ void UCharacterSubsystem::ModifyCharactersData(const TArray<FRPGId>& Ids, UGamep
 		int32 InstanceIndex = PartyMemberIds.IndexOfByKey(Id);
 		if (PartyMemberGuids.IsValidIndex(InstanceIndex))
 		{
-			if (ABaseCharacter* Instance = InstanceCharacters.FindRef(PartyMemberGuids[InstanceIndex]))
+			if (ABaseCharacter* Instance = InstanceCharacters.FindRef(PartyMemberGuids[InstanceIndex]).Get())
 			{
 				Instance->AbilitySystemComponent->ApplyGameplayEffectToSelf(Effect, Level, Instance->AbilitySystemComponent->MakeEffectContext());
 				continue;
@@ -134,30 +156,198 @@ void UCharacterSubsystem::ModifyCharactersData(const TArray<FRPGId>& Ids, UGamep
 
 void UCharacterSubsystem::AddInstanceCharacter(ABaseCharacter* Character)
 {
-	if (InstanceCharacters.Contains(Character->GetInstanceId()))
+	RegisterCharacter(Character);
+}
+
+void UCharacterSubsystem::HandleCharacterReady(ABaseCharacter* Character)
+{
+	RegisterCharacter(Character);
+}
+
+void UCharacterSubsystem::PruneInvalidCharacters() const
+{
+	for (auto It = InstanceCharacters.CreateIterator(); It; ++It)
+	{
+		ABaseCharacter* Character = It.Value().Get();
+		if (!Character || Character->IsActorBeingDestroyed() || Character->HasCharacterEndedPlay() ||
+			!Character->IsCharacterDataInitialized() || Character->GetGameInstance() != GetGameInstance())
+		{
+			It.RemoveCurrent();
+		}
+	}
+}
+
+bool UCharacterSubsystem::RegisterCharacter(ABaseCharacter* Character)
+{
+	PruneInvalidCharacters();
+	if (!IsValid(Character) || Character->IsActorBeingDestroyed() || Character->HasCharacterEndedPlay() ||
+		!Character->GetWorld() || !Character->GetWorld()->IsGameWorld() || Character->GetGameInstance() != GetGameInstance() ||
+		!Character->GetId().IsValid() || !Character->GetInstanceId().IsValid() || !Character->IsCharacterDataInitialized())
+	{
+		return false;
+	}
+
+	const FGuid Guid = Character->GetInstanceId();
+	if (ABaseCharacter* Existing = InstanceCharacters.FindRef(Guid).Get())
+	{
+		if (Existing != Character)
+		{
+			UE_LOG(LogCharacterSubsystem, Error, TEXT("Duplicate character InstanceId %s: %s and %s"),
+				*Guid.ToString(), *Existing->GetPathName(), *Character->GetPathName());
+			return false;
+		}
+		return true;
+	}
+	InstanceCharacters.Add(Guid, Character);
+	NotifyPartyCombatContext(GetWorld());
+	return true;
+}
+
+void UCharacterSubsystem::UnregisterCharacter(ABaseCharacter* Character)
+{
+	if (!Character)
 	{
 		return;
 	}
-
-	InstanceCharacters.Add(Character->GetInstanceId(), Character);
-}
-
-void UCharacterSubsystem::SetCharacterAvailability(const FRPGId& Id, const ECharacterAvailabilityStatus Status)
-{
-	if (CharacterDataMap.Contains(Id))
+	const FGuid Guid = Character->GetInstanceId();
+	if (InstanceCharacters.FindRef(Guid).Get() == Character)
 	{
-		CharacterDataMap[Id].AvailabilityStatus = Status;
+		SaveCharacterDataToMap(Character);
+		InstanceCharacters.Remove(Guid);
+		NotifyPartyCombatContext(GetWorld());
 	}
 }
 
-bool UCharacterSubsystem::IsAvailable(const FRPGId& Id) const
+ABaseCharacter* UCharacterSubsystem::FindCharacterByInstanceId(const FGuid& InstanceId) const
 {
-	if (CharacterDataMap.Contains(Id))
+	PruneInvalidCharacters();
+	ABaseCharacter* Character = InstanceCharacters.FindRef(InstanceId).Get();
+	return Character && Character->IsCharacterDataInitialized() ? Character : nullptr;
+}
+
+TArray<ABaseCharacter*> UCharacterSubsystem::FindCharactersById(FRPGId Id) const
+{
+	PruneInvalidCharacters();
+	TArray<ABaseCharacter*> Result;
+	for (const auto& Pair : InstanceCharacters)
 	{
-		return CharacterDataMap[Id].AvailabilityStatus == ECharacterAvailabilityStatus::Available;
+		ABaseCharacter* Character = Pair.Value.Get();
+		if (Character && Character->IsCharacterDataInitialized() && Character->GetId() == Id)
+		{
+			Result.Add(Character);
+		}
+	}
+	return Result;
+}
+
+FCharacterRosterState UCharacterSubsystem::GetCharacterRosterState(FRPGId Id) const
+{
+	return CharacterRoster.FindRef(Id);
+}
+
+ECharacterRosterPresentation UCharacterSubsystem::GetCharacterRosterPresentation(FRPGId Id) const
+{
+	const FCharacterRosterState State = GetCharacterRosterState(Id);
+	if (!State.bUnlocked) { return ECharacterRosterPresentation::Locked; }
+	if (State.bTemporarilyAway) { return ECharacterRosterPresentation::TemporarilyAway; }
+	return IsPartyMemberRequired(Id) ? ECharacterRosterPresentation::RequiredInParty : ECharacterRosterPresentation::Recruitable;
+}
+
+bool UCharacterSubsystem::UnlockCharacter(FRPGId Id)
+{
+	FCharacterRosterState* State = CharacterRoster.Find(Id);
+	if (!State || bIsSpawningPartyMembers) { return false; }
+	if (State->bUnlocked) { return true; }
+	State->bUnlocked = true;
+	OnCharacterRosterChanged.Broadcast();
+	return true;
+}
+
+bool UCharacterSubsystem::EndCharacterTemporaryLeave(FRPGId Id)
+{
+	FCharacterRosterState* State = CharacterRoster.Find(Id);
+	if (!State || !State->bUnlocked || bIsSpawningPartyMembers) { return false; }
+	if (!State->bTemporarilyAway) { return true; }
+	State->bTemporarilyAway = false;
+	OnCharacterRosterChanged.Broadcast();
+	return true;
+}
+
+bool UCharacterSubsystem::SetPartyMemberRequired(FRPGId Id, bool bRequired)
+{
+	if (bIsSpawningPartyMembers || !CanJoinParty(Id) || (bRequired && !IsPartyMember(Id))) { return false; }
+	if (IsPartyMemberRequired(Id) == bRequired) { return true; }
+	if (bRequired) { RequiredPartyMemberIds.Add(Id); }
+	else { RequiredPartyMemberIds.Remove(Id); }
+	OnCharacterRosterChanged.Broadcast();
+	return true;
+}
+
+bool UCharacterSubsystem::IsPartyMemberRequired(FRPGId Id) const
+{
+	return RequiredPartyMemberIds.Contains(Id);
+}
+
+bool UCharacterSubsystem::CanEditPartyMembership(FRPGId Id) const
+{
+	return CanJoinParty(Id) && !IsPartyMemberRequired(Id);
+}
+
+FRPGVoidCoroutine UCharacterSubsystem::BeginCharacterTemporaryLeave(FRPGId Id, bool bReleaseRequirement, bool& bSuccess, FLatentActionInfo LatentInfo)
+{
+	bSuccess = false;
+	const auto Result = co_await BeginCharacterTemporaryLeaveAsync(Id, bReleaseRequirement);
+	bSuccess = Result.IsSuccess();
+	co_return;
+}
+
+TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::BeginCharacterTemporaryLeaveAsync(FRPGId Id, bool bReleaseRequirement)
+{
+	if (bIsSpawningPartyMembers)
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.SpawnInProgress"), TEXT("A party change is already in progress."));
+	}
+	const FCharacterRosterState State = GetCharacterRosterState(Id);
+	if (!State.bUnlocked)
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.CharacterLocked"), TEXT("Only unlocked characters can take temporary leave."));
+	}
+	if (State.bTemporarilyAway) { co_return TRPGAsyncResult<>::Success(); }
+	if (IsPartyMemberRequired(Id) && !bReleaseRequirement)
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.RequiredMember"), TEXT("Release the party requirement before taking temporary leave."));
 	}
 
-	return false;
+	if (!IsPartyMember(Id))
+	{
+		CharacterRoster.FindChecked(Id).bTemporarilyAway = true;
+		OnCharacterRosterChanged.Broadcast();
+		co_return TRPGAsyncResult<>::Success();
+	}
+
+	TArray<FRPGId> NewParty = PartyMemberIds;
+	NewParty.Remove(Id);
+	if (GetPartyMemberInstances().IsEmpty())
+	{
+		NewParty.RemoveAll([](const FRPGId& Member) { return !Member.IsValid(); });
+		if (ValidateParty(NewParty, Id) != EPartyOperationResult::Success)
+		{
+			co_return TRPGAsyncResult<>::Failure(TEXT("Party.InvalidRoster"), TEXT("The remaining roster is not a valid party."));
+		}
+		const FRPGId ActiveId = PartyMemberIds.IsValidIndex(PlayerPartyIndex) ? PartyMemberIds[PlayerPartyIndex] : FRPGId();
+		PlayerPartyIndex = FMath::Max(0, NewParty.Find(ActiveId));
+		PartyMemberIds = MoveTemp(NewParty);
+		PartyMemberGuids.Reset();
+		PendingPartyMembers.Reset();
+		CharacterRoster.FindChecked(Id).bTemporarilyAway = true;
+		RequiredPartyMemberIds.Remove(Id);
+		OnCharacterRosterChanged.Broadcast();
+		co_return TRPGAsyncResult<>::Success();
+	}
+	ABaseCharacter* Player = GetPlayerCharacter();
+	const FVector Location = Player ? Player->GetActorLocation() : FVector::ZeroVector;
+	const FRotator Rotation = Player ? Player->GetActorRotation() : FRotator::ZeroRotator;
+	co_return co_await RebuildPartyAsync(MoveTemp(NewParty), Location, Rotation, ESpawnPartyMode::KeepControlSameCharacter, {}, false, Id);
 }
 
 FRPGVoidCoroutine UCharacterSubsystem::SpawnCharacterAsync(
@@ -223,6 +413,7 @@ TRPGCoroutine<TRPGAsyncResult<ABaseCharacter*>> UCharacterSubsystem::SpawnCharac
 	Params.SpawnCollisionHandlingOverride =
 		ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
 	Params.OverrideLevel = World->PersistentLevel;
+	Params.bDeferConstruction = true;
 
 	// Spawn the shell immediately. The coroutine does not return success until
 	// its asset and character data are fully initialized.
@@ -235,49 +426,31 @@ TRPGCoroutine<TRPGAsyncResult<ABaseCharacter*>> UCharacterSubsystem::SpawnCharac
 			TEXT("Failed to spawn the character actor."));
 	}
 
-	const FGuid CharacterGuid = NewCharacter->GetInstanceId();
-	AddInstanceCharacter(NewCharacter);
+	NewCharacter->PrepareForSubsystemSpawn(CharacterDataMap.Contains(Id));
+	NewCharacter->FinishSpawning(FTransform(Rotation, Location));
+	const TWeakObjectPtr<ABaseCharacter> WeakCharacter(NewCharacter);
+	const TWeakObjectPtr<UCharacterSubsystem> WeakThis(this);
+	const uint32 RequestSerial = LoadRequestSerial;
+	const FCharacterSaveData Data = CharacterDataMap.FindRef(Id);
+	const TRPGAsyncResult<> InitResult = co_await NewCharacter->InitializeCharacterAsync(Id, Data);
 
-	const auto LoadResult = co_await URPGAssetLibrary::LoadAssetByRPGIdAsync<UCharacterAsset>(
-			Id,
-			{ "Character", "UI" });
-
-	if (!LoadResult.IsSuccess() || !IsValid(LoadResult.Value))
+	UCharacterSubsystem* Subsystem = WeakThis.Get();
+	ABaseCharacter* InitializedCharacter = WeakCharacter.Get();
+	if (!InitResult.IsSuccess() || !Subsystem || Subsystem->LoadRequestSerial != RequestSerial ||
+		!InitializedCharacter || InitializedCharacter->HasCharacterEndedPlay() || !Subsystem->RegisterCharacter(InitializedCharacter))
 	{
-		DespawnCharacterInstance(CharacterGuid);
-
-		co_return TRPGAsyncResult<ABaseCharacter*>::Failure(
-			TEXT("Character.AssetLoadFailed"),
-			TEXT("Failed to load the character asset."));
+		if (InitializedCharacter && !InitializedCharacter->IsActorBeingDestroyed())
+		{
+			InitializedCharacter->Destroy();
+		}
+		co_return TRPGAsyncResult<ABaseCharacter*>::Failure(TEXT("Character.InitializationFailed"), TEXT("Failed to initialize the character."));
 	}
-
-	const TRPGAsyncResult<> InitResult = co_await InitializeCharacterAndWait(LoadResult.Value, CharacterGuid);
-
-	if (!InitResult.IsSuccess())
-	{
-		DespawnCharacterInstance(CharacterGuid);
-
-		co_return TRPGAsyncResult<ABaseCharacter*>::Failure(
-			TEXT("Character.InitializationFailed"),
-			TEXT("Failed to initialize the character."));
-	}
-
-	ABaseCharacter* InitializedCharacter = InstanceCharacters.FindRef(CharacterGuid);
-
-	if (!IsValid(InitializedCharacter))
-	{
-		co_return TRPGAsyncResult<ABaseCharacter*>::Failure(
-			TEXT("Character.Destroyed"),
-			TEXT("Character was destroyed during initialization."));
-	}
-
-	co_return TRPGAsyncResult<ABaseCharacter*>::Success(
-		InitializedCharacter);
+	co_return TRPGAsyncResult<ABaseCharacter*>::Success(InitializedCharacter);
 }
 
 ABaseCharacter* UCharacterSubsystem::SpawnCharacterByAsset(UCharacterAsset* Asset, const TSubclassOf<ABaseCharacter> CharacterClass, const FVector Location, const FRotator Rotation)
 {
-	if (!Asset)
+	if (!Asset || !GetWorld())
 	{
 		UE_LOG(LogCharacterSubsystem, Warning, TEXT(__FUNCTION__ "Invalid Character Asset!"));
 		return nullptr;
@@ -292,6 +465,7 @@ ABaseCharacter* UCharacterSubsystem::SpawnCharacterByAsset(UCharacterAsset* Asse
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
 	Params.OverrideLevel = GetWorld()->PersistentLevel;
+	Params.bDeferConstruction = true;
 
 	ABaseCharacter* NewCharacter = GetWorld()->SpawnActor<ABaseCharacter>(SpawnClass, Location, Rotation, Params);
 	if (!IsValid(NewCharacter))
@@ -300,7 +474,8 @@ ABaseCharacter* UCharacterSubsystem::SpawnCharacterByAsset(UCharacterAsset* Asse
 		return nullptr;
 	}
 
-	AddInstanceCharacter(NewCharacter);
+	NewCharacter->PrepareForSubsystemSpawn(CharacterDataMap.Contains(Asset->GetId()));
+	NewCharacter->FinishSpawning(FTransform(Rotation, Location));
 
 	if (FCharacterSaveData* SavedData = CharacterDataMap.Find(Asset->GetId()))
 	{
@@ -321,13 +496,14 @@ void UCharacterSubsystem::DespawnCharacterInstance(const FGuid& Guid)
 		return;
 	}
 
-	if (ABaseCharacter* Character = InstanceCharacters.FindRef(Guid))
+	if (ABaseCharacter* Character = InstanceCharacters.FindRef(Guid).Get())
 	{
 		SaveCharacterDataToMap(Character);
 		Character->Destroy();
 	}
 
 	InstanceCharacters.Remove(Guid);
+	NotifyPartyCombatContext(GetWorld());
 }
 
 void UCharacterSubsystem::DespawnCharacter(const FGuid& Guid)
@@ -351,6 +527,7 @@ void UCharacterSubsystem::DespawnCharacter(const FGuid& Guid)
 		PlayerPartyIndex = PartyMemberIds.IsEmpty()
 			? INDEX_NONE
 			: FMath::Clamp(PlayerPartyIndex, 0, PartyMemberIds.Num() - 1);
+		NotifyPartyCombatContext(GetWorld());
 	}
 }
 
@@ -416,79 +593,6 @@ void UCharacterSubsystem::PartyTravelEnd()
 	}
 }
 
-TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::InitializeCharacterAndWait(UCharacterAsset* Asset, FGuid InGuid)
-{
-	if (!IsValid(Asset))
-	{
-		co_return TRPGAsyncResult<>::Failure(
-			TEXT("Character.InvalidAsset"),
-			TEXT("Character asset could not be loaded."));
-	}
-
-	ABaseCharacter* Instance = InstanceCharacters.FindRef(InGuid);
-	if (!IsValid(Instance))
-	{
-		co_return TRPGAsyncResult<>::Failure(
-			TEXT("Character.InvalidCharacter"),
-			TEXT("Character instance no longer exists."));
-	}
-
-	// This child coroutine is eager, so WaitDelegate is bound before InitCharacterData
-	// can synchronously broadcast OnCharacterDataInitialized.
-	TRPGCoroutine<TRPGAsyncResult<>> InitializationWait =
-		[Instance]() -> TRPGCoroutine<TRPGAsyncResult<>>
-		{
-			const auto WaitResult =
-				co_await RPGFlow::WaitDelegate(
-					Instance,
-					Instance->OnCharacterDataInitialized);
-
-			if (WaitResult.WasOwnerEndedPlay())
-			{
-				co_return TRPGAsyncResult<>::Failure(
-					TEXT("Character.EndedPlay"),
-					TEXT("Character ended play during initialization."));
-			}
-
-			if (WaitResult.WasOwnerDestroyed())
-			{
-				co_return TRPGAsyncResult<>::Failure(
-					TEXT("Character.Destroyed"),
-					TEXT("Character was destroyed during initialization."));
-			}
-
-			if (WaitResult.WasCanceled())
-			{
-				co_return TRPGAsyncResult<>::Failure(
-					TEXT("Character.Canceled"),
-					TEXT("Character initialization was canceled."));
-			}
-
-			if (!WaitResult.WasCompleted())
-			{
-				co_return TRPGAsyncResult<>::Failure(
-					TEXT("Character.InitializationFailed"),
-					TEXT("Character initialization did not complete."));
-			}
-
-			co_return TRPGAsyncResult<>::Success();
-		}();
-
-	SaveCharacterDataToMap(Instance);
-
-	if (const FCharacterSaveData* SavedData =
-		CharacterDataMap.Find(Asset->GetId()))
-	{
-		Instance->InitCharacterData(Asset, *SavedData);
-	}
-	else
-	{
-		Instance->InitCharacterDataDefault(Asset);
-	}
-
-	co_return co_await InitializationWait;
-}
-
 TArray<FRPGId> UCharacterSubsystem::GetPartyMembers() const
 {
 	return PartyMemberIds;
@@ -501,7 +605,7 @@ ABaseCharacter* UCharacterSubsystem::GetPlayerCharacter() const
 		return nullptr;
 	}
 
-	return InstanceCharacters.FindRef(PartyMemberGuids[PlayerPartyIndex]);
+	return FindCharacterByInstanceId(PartyMemberGuids[PlayerPartyIndex]);
 }
 
 TArray<ABaseCharacter*> UCharacterSubsystem::GetPartyMemberInstances() const
@@ -511,7 +615,7 @@ TArray<ABaseCharacter*> UCharacterSubsystem::GetPartyMemberInstances() const
 	{
 		if (Guid.IsValid())
 		{
-			if (ABaseCharacter* Member = Cast<ABaseCharacter>(InstanceCharacters.FindRef(Guid)))
+			if (ABaseCharacter* Member = FindCharacterByInstanceId(Guid))
 			{
 				Result.Add(Member);
 			}
@@ -521,7 +625,7 @@ TArray<ABaseCharacter*> UCharacterSubsystem::GetPartyMemberInstances() const
 	return Result;
 }
 
-ABaseCharacter* UCharacterSubsystem::GetPartyMemberInstanceById(const FRPGId& Id) const
+ABaseCharacter* UCharacterSubsystem::GetPartyMemberInstanceById(FRPGId Id) const
 {
 	const int32 Index = PartyMemberIds.IndexOfByKey(Id);
 	if (!PartyMemberGuids.IsValidIndex(Index))
@@ -529,7 +633,27 @@ ABaseCharacter* UCharacterSubsystem::GetPartyMemberInstanceById(const FRPGId& Id
 		return nullptr;
 	}
 
-	return InstanceCharacters.FindRef(PartyMemberGuids[Index]);
+	return FindCharacterByInstanceId(PartyMemberGuids[Index]);
+}
+
+bool UCharacterSubsystem::AttachPartyMemberInstance(ABaseCharacter* Character)
+{
+	if (bIsSpawningPartyMembers || !IsValid(Character) || Character->IsActorBeingDestroyed() ||
+		Character->GetWorld() != GetWorld() || !Character->GetId().IsValid())
+	{
+		return false;
+	}
+	const FGuid Guid = Character->GetInstanceId();
+	const FRPGId Id = Character->GetId();
+	const int32 Index = PartyMemberIds.IndexOfByKey(Id);
+	if (Index == INDEX_NONE || FindCharacterByInstanceId(Guid) != Character) { return false; }
+	if (PartyMemberGuids.Contains(Guid)) { return PartyMemberGuids.IsValidIndex(Index) && PartyMemberGuids[Index] == Guid; }
+	if (PartyMemberGuids.IsValidIndex(Index) && FindCharacterByInstanceId(PartyMemberGuids[Index])) { return false; }
+	if (!PartyMemberGuids.IsValidIndex(Index)) { PartyMemberGuids.SetNum(Index + 1); }
+	PartyMemberGuids[Index] = Guid;
+	OnPartyConstructed.Broadcast();
+	NotifyPartyCombatContext(GetWorld());
+	return GetPartyMemberInstanceById(Id) == Character;
 }
 
 FRPGVoidCoroutine UCharacterSubsystem::SpawnPartyMembersAsync(
@@ -538,19 +662,11 @@ FRPGVoidCoroutine UCharacterSubsystem::SpawnPartyMembersAsync(
 	ESpawnPartyMode SpawnPartyMode,
 	FLatentActionInfo LatentInfo)
 {
-	const TRPGAsyncResult<> Result = co_await SpawnPartyMembersCoreAsync(
-			Location,
-			Rotation,
-			SpawnPartyMode);
-
-	if (!Result.IsSuccess())
+	const EPartyOperationResult Result = co_await ConfirmPartyEditCoreAsync(Location, Rotation, SpawnPartyMode);
+	if (Result != EPartyOperationResult::Success)
 	{
-		UE_LOG(
-			LogCharacterSubsystem,
-			Error,
-			TEXT("SpawnPartyMembersAsync failed."));
+		UE_LOG(LogCharacterSubsystem, Warning, TEXT("Party edit could not be confirmed: %s"), *UEnum::GetValueAsString(Result));
 	}
-
 	co_return;
 }
 
@@ -564,6 +680,24 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnPartyMembersCoreAsync
 		Location,
 		Rotation,
 		SpawnPartyMode);
+}
+
+FRPGVoidCoroutine UCharacterSubsystem::ConfirmPartyEdit(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
+	EPartyOperationResult& Result, FLatentActionInfo LatentInfo)
+{
+	Result = co_await ConfirmPartyEditCoreAsync(Location, Rotation, SpawnPartyMode);
+	co_return;
+}
+
+TRPGCoroutine<EPartyOperationResult> UCharacterSubsystem::ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode)
+{
+	if (bIsSpawningPartyMembers) { co_return EPartyOperationResult::InvalidOperation; }
+	TArray<FRPGId> Candidate = GetEditedPartyMembers();
+	const EPartyOperationResult Validation = ValidateParty(Candidate);
+	if (Validation != EPartyOperationResult::Success) { co_return Validation; }
+
+	const TRPGAsyncResult<> Result = co_await RebuildPartyAsync(MoveTemp(Candidate), Location, Rotation, SpawnPartyMode, {}, true, {}, true);
+	co_return Result.IsSuccess() ? EPartyOperationResult::Success : EPartyOperationResult::InvalidOperation;
 }
 
 FRPGVoidCoroutine UCharacterSubsystem::SpawnNewPartyMembersAsync(
@@ -595,7 +729,36 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 	TArray<FRPGId> NewParty,
 	FVector Location,
 	FRotator Rotation,
-	ESpawnPartyMode SpawnPartyMode)
+	ESpawnPartyMode SpawnPartyMode,
+	TFunction<bool()> CanCommit,
+	bool bTeleportExistingParty)
+{
+	co_return co_await RebuildPartyAsync(MoveTemp(NewParty), Location, Rotation, SpawnPartyMode, MoveTemp(CanCommit), bTeleportExistingParty, {});
+}
+
+EPartyOperationResult UCharacterSubsystem::ValidateParty(const TArray<FRPGId>& Members, const FRPGId& LeavingId) const
+{
+	TSet<FRPGId> Seen;
+	for (const FRPGId& Id : Members)
+	{
+		if (!Id.IsValid()) { continue; }
+		if (!CharacterRoster.Contains(Id)) { return EPartyOperationResult::CharacterNotFound; }
+		if (Id == LeavingId || !CanJoinParty(Id)) { return EPartyOperationResult::CharacterUnavailable; }
+		if (Seen.Contains(Id)) { return EPartyOperationResult::AlreadyInParty; }
+		Seen.Add(Id);
+	}
+	if (Seen.IsEmpty()) { return EPartyOperationResult::NoPlayablePartyMember; }
+	for (const FRPGId& RequiredId : RequiredPartyMemberIds)
+	{
+		if (RequiredId != LeavingId && !Seen.Contains(RequiredId)) { return EPartyOperationResult::RequiredPartyMember; }
+	}
+	if (Seen.Num() > MaxPartyMembers) { return EPartyOperationResult::PartyFull; }
+	return EPartyOperationResult::Success;
+}
+
+TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::RebuildPartyAsync(
+	TArray<FRPGId> NewParty, FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
+	TFunction<bool()> CanCommit, bool bTeleportExistingParty, FRPGId LeavingId, bool bConfirmingPartyEdit)
 {
 	if (bIsSpawningPartyMembers)
 	{
@@ -617,25 +780,15 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 			return !MemberId.IsValid();
 		});
 
-	if (NewParty.Num() > MaxPartyMembers)
+	const EPartyOperationResult Validation = ValidateParty(NewParty, LeavingId);
+	if (Validation != EPartyOperationResult::Success)
 	{
-		NewParty.SetNum(MaxPartyMembers);
-
-		UE_LOG(
-			LogCharacterSubsystem,
-			Warning,
-			TEXT("NewParty exceeds MaxPartyMembers. Truncated."));
-	}
-
-	if (NewParty.IsEmpty())
-	{
-		co_return TRPGAsyncResult<>::Failure(
-			TEXT("Party.Empty"),
-			TEXT("Cannot construct an empty party."));
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.InvalidRoster"),
+			UEnum::GetValueAsString(Validation));
 	}
 
 	bIsSpawningPartyMembers = true;
-	bPartyTeleportDone = false;
+	const uint32 ThisLoadRequest = LoadRequestSerial;
 
 	const TArray<FRPGId> OldPartyIds = PartyMemberIds;
 	const TArray<FGuid> OldPartyGuids = PartyMemberGuids;
@@ -668,7 +821,7 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 				continue;
 			}
 
-			ABaseCharacter* Candidate = InstanceCharacters.FindRef(CandidateGuid);
+			ABaseCharacter* Candidate = InstanceCharacters.FindRef(CandidateGuid).Get();
 
 			if (IsValid(Candidate) && Candidate->GetId() == NewParty[NewIndex])
 			{
@@ -710,23 +863,16 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 	TArray<FGuid> NewlySpawnedGuids;
 	NewlySpawnedGuids.Reserve(PendingSpawns.Num());
 
+	bool bSpawnFailed = false;
 	for (FPendingPartySpawn& Pending : PendingSpawns)
 	{
 		const TRPGAsyncResult<ABaseCharacter*> SpawnResult = co_await Pending.Task;
 
 		if (!SpawnResult.IsSuccess() || !IsValid(SpawnResult.Value))
 		{
-			for (const FGuid& SpawnedGuid : NewlySpawnedGuids)
-			{
-				DespawnCharacterInstance(SpawnedGuid);
-			}
-
-			bIsSpawningPartyMembers = false;
-			bPartyTeleportDone = false;
-
-			co_return TRPGAsyncResult<>::Failure(
-				TEXT("Party.MemberSpawnFailed"),
-				TEXT("One or more party members failed to spawn."));
+			// Other tasks started eagerly and may still produce actors that need cleanup.
+			bSpawnFailed = true;
+			continue;
 		}
 
 		const FGuid SpawnedGuid = SpawnResult.Value->GetInstanceId();
@@ -735,9 +881,29 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 		NewlySpawnedGuids.Add(SpawnedGuid);
 	}
 
-	for (const FGuid& Guid : CandidatePartyGuids)
+	const bool bExpired = (CanCommit && !CanCommit()) || ThisLoadRequest != LoadRequestSerial;
+	if (bSpawnFailed || bExpired)
 	{
-		if (!Guid.IsValid() || !IsValid(InstanceCharacters.FindRef(Guid)))
+		for (const FGuid& SpawnedGuid : NewlySpawnedGuids)
+		{
+			DespawnCharacterInstance(SpawnedGuid);
+		}
+		bIsSpawningPartyMembers = false;
+		co_return TRPGAsyncResult<>::Failure(
+			bSpawnFailed ? TEXT("Party.MemberSpawnFailed") : TEXT("Party.RequestExpired"),
+			bSpawnFailed ? TEXT("One or more party members failed to spawn.") : TEXT("The party request expired before it could commit."));
+	}
+
+	const TWeakObjectPtr<APlayerController> Controller = UGameplayStatics::GetPlayerController(GetWorld(), 0);
+	const ABaseCharacter* ControlledPawn = Controller.IsValid() ? Cast<ABaseCharacter>(Controller->GetPawn()) : nullptr;
+	const bool bLeavingControlledCharacter = LeavingId.IsValid() && (ControlledPawn
+		? ControlledPawn->GetId() == LeavingId && OldPartyGuids.Contains(ControlledPawn->GetInstanceId())
+		: PreviouslyControlledId == LeavingId);
+	int32 HandoffIndex = INDEX_NONE;
+	for (int32 Index = 0; Index < CandidatePartyGuids.Num(); ++Index)
+	{
+		ABaseCharacter* Candidate = FindCharacterByInstanceId(CandidatePartyGuids[Index]);
+		if (!Candidate)
 		{
 			for (const FGuid& SpawnedGuid : NewlySpawnedGuids)
 			{
@@ -745,17 +911,31 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 			}
 
 			bIsSpawningPartyMembers = false;
-			bPartyTeleportDone = false;
-
 			co_return TRPGAsyncResult<>::Failure(
 				TEXT("Party.InvalidCandidate"),
 				TEXT("The constructed party contains an invalid character."));
 		}
+		if (bLeavingControlledCharacter && HandoffIndex == INDEX_NONE && !(Candidate->CombatComponent && Candidate->CombatComponent->IsCharacterDead()))
+		{
+			HandoffIndex = Index;
+		}
+	}
+	if (bLeavingControlledCharacter && HandoffIndex == INDEX_NONE)
+	{
+		for (const FGuid& SpawnedGuid : NewlySpawnedGuids) { DespawnCharacterInstance(SpawnedGuid); }
+		bIsSpawningPartyMembers = false;
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.NoPlayableMember"), TEXT("No remaining character can take control."));
 	}
 
 	// Commit atomically only after every new member is initialized.
 	PartyMemberIds = NewParty;
 	PartyMemberGuids = CandidatePartyGuids;
+	if (bConfirmingPartyEdit || NewParty != OldPartyIds) { PendingPartyMembers.Reset(); }
+	if (LeavingId.IsValid())
+	{
+		CharacterRoster.FindChecked(LeavingId).bTemporarilyAway = true;
+		RequiredPartyMemberIds.Remove(LeavingId);
+	}
 
 	if (SpawnPartyMode == ESpawnPartyMode::KeepControlSameCharacter)
 	{
@@ -775,6 +955,16 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 				NewParty.Num() - 1);
 	}
 
+	if (HandoffIndex != INDEX_NONE)
+	{
+		PlayerPartyIndex = HandoffIndex;
+		if (APlayerController* PlayerController = Controller.Get())
+		{
+			if (ARPGPlayerController* RPGController = Cast<ARPGPlayerController>(PlayerController)) { RPGController->PossessCharacter(GetPlayerCharacter()); }
+			else { PlayerController->Possess(GetPlayerCharacter()); }
+		}
+	}
+
 	// Old actors are destroyed only after the new party state has committed.
 	for (const FGuid& OldGuid : OldPartyGuids)
 	{
@@ -784,14 +974,16 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnNewPartyMembersCoreAs
 		}
 	}
 
-	TeleportPartyMembers(Location, Rotation);
+	if (bTeleportExistingParty) { TeleportPartyMembers(Location, Rotation); }
 	bPartyTeleportDone = true;
 	bIsSpawningPartyMembers = false;
 
-	PossessParty();
+	if (bTeleportExistingParty || GetPlayerCharacter() == nullptr || !GetPlayerCharacter()->IsPlayerControlled()) { PossessParty(); }
 
 	OnPartyConstructed.Broadcast();
 	OnPartyReady.Broadcast();
+	if (LeavingId.IsValid()) { OnCharacterRosterChanged.Broadcast(); }
+	NotifyPartyCombatContext(GetWorld());
 
 	co_return TRPGAsyncResult<>::Success();
 }
@@ -809,7 +1001,8 @@ void UCharacterSubsystem::TeleportPartyMembers(const FVector Location, const FRo
 	for (int32 i = 0; i < PartyMemberGuids.Num(); i++)
 	{
 		const FGuid& Guid = PartyMemberGuids[i];
-		if (!Guid.IsValid() || !InstanceCharacters.Contains(Guid))
+		ABaseCharacter* Character = FindCharacterByInstanceId(Guid);
+		if (!Character)
 		{
 			continue;
 		}
@@ -824,7 +1017,7 @@ void UCharacterSubsystem::TeleportPartyMembers(const FVector Location, const FRo
 			SpawnRotation.Yaw += FMath::RandRange(-SpawnRotationOffset, SpawnRotationOffset);
 		}
 
-		InstanceCharacters[Guid]->SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
+		Character->SetActorLocationAndRotation(SpawnLocation, SpawnRotation);
 
 		// TODO: Reset character state (e.g., stop animations, reset physics, etc.)
 	}
@@ -848,30 +1041,54 @@ void UCharacterSubsystem::RemovePartyMemberByIndex(const int32 Index)
 	RemovePartyMemberByIndex(Result, Index);
 }
 
-void UCharacterSubsystem::AddPartyMember(OUT EPartyOperationResult& Result, const FRPGId& Id, const int32 Index)
+const TArray<FRPGId>& UCharacterSubsystem::GetEditedPartyMembers() const
 {
-	const auto* Data = CharacterDataMap.Find(Id);
-	if (!Data)
+	return PendingPartyMembers.IsSet() ? PendingPartyMembers.GetValue() : PartyMemberIds;
+}
+
+TArray<FRPGId> UCharacterSubsystem::GetPartyEditMembers() const
+{
+	return GetEditedPartyMembers();
+}
+
+void UCharacterSubsystem::DiscardPartyEdit()
+{
+	if (!bIsSpawningPartyMembers) { PendingPartyMembers.Reset(); }
+}
+
+void UCharacterSubsystem::AddPartyMember(OUT EPartyOperationResult& Result, FRPGId Id, const int32 Index)
+{
+	if (bIsSpawningPartyMembers)
+	{
+		Result = EPartyOperationResult::InvalidOperation;
+		return;
+	}
+	if (!Id.IsValid())
 	{
 		Result = EPartyOperationResult::CharacterNotFound;
 		return;
 	}
-
-	if (!IsAvailable(Id))
+	if (GetCharacterRosterState(Id).bTemporarilyAway)
 	{
 		Result = EPartyOperationResult::CharacterUnavailable;
 		return;
 	}
 
-	if (IsPartyMember(Id))
+	TArray<FRPGId> Candidate = GetEditedPartyMembers();
+	if (Candidate.Contains(Id))
 	{
 		Result = EPartyOperationResult::AlreadyInParty;
 		return;
 	}
 
-	if (PartyMemberIds.IsValidIndex(Index))
+	if (Candidate.IsValidIndex(Index))
 	{
-		PartyMemberIds[Index] = Id;
+		if (IsPartyMemberRequired(Candidate[Index]))
+		{
+			Result = EPartyOperationResult::RequiredPartyMember;
+			return;
+		}
+		Candidate[Index] = Id;
 	}
 	else if (Index != INDEX_NONE)
 	{
@@ -879,140 +1096,117 @@ void UCharacterSubsystem::AddPartyMember(OUT EPartyOperationResult& Result, cons
 		return;
 	}
 
-	for (FRPGId& MemberId : PartyMemberIds)
+	else if (FRPGId* EmptySlot = Candidate.FindByPredicate([](const FRPGId& Member) { return !Member.IsValid(); }))
 	{
-		if (!MemberId.IsValid())
-		{
-			MemberId = Id;
-
-			Result = EPartyOperationResult::Success;
-			return;
-		}
+		*EmptySlot = Id;
 	}
-
-	if (PartyMemberIds.Num() < MaxPartyMembers)
+	else if (Candidate.Num() < MaxPartyMembers)
 	{
-		PartyMemberIds.Add(Id);
-
-		Result = EPartyOperationResult::Success;
+		Candidate.Add(Id);
 	}
 	else
 	{
 		Result = EPartyOperationResult::PartyFull;
+		return;
 	}
+	PendingPartyMembers = MoveTemp(Candidate);
+	Result = EPartyOperationResult::Success;
 }
 
-void UCharacterSubsystem::RemovePartyMember(OUT EPartyOperationResult& Result, const FRPGId& Id)
+void UCharacterSubsystem::RemovePartyMember(OUT EPartyOperationResult& Result, FRPGId Id)
 {
-	const auto* Data = CharacterDataMap.Find(Id);
-	if (!Data)
+	if (!Id.IsValid())
 	{
 		Result = EPartyOperationResult::CharacterNotFound;
 		return;
 	}
 
-	int32 FoundIndex = PartyMemberIds.IndexOfByKey(Id);
-	if (FoundIndex != INDEX_NONE)
-	{
-		PartyMemberIds[FoundIndex] = FRPGId();
-
-		Result = EPartyOperationResult::Success;
-	}
-	else
-	{
-		Result = EPartyOperationResult::NotInParty;
-	}
+	const int32 FoundIndex = GetEditedPartyMembers().IndexOfByKey(Id);
+	if (FoundIndex == INDEX_NONE) { Result = EPartyOperationResult::NotInParty; }
+	else { RemovePartyMemberByIndex(Result, FoundIndex); }
 }
 
 void UCharacterSubsystem::RemovePartyMemberByIndex(OUT EPartyOperationResult& Result, const int32 Index)
 {
-	if (PartyMemberIds.IsValidIndex(Index))
+	const TArray<FRPGId>& EditedMembers = GetEditedPartyMembers();
+	if (bIsSpawningPartyMembers || !EditedMembers.IsValidIndex(Index))
 	{
-		PartyMemberIds[Index] = FRPGId();
-
-		Result = EPartyOperationResult::Success;
+		Result = EPartyOperationResult::InvalidOperation;
 		return;
 	}
-
-	Result = EPartyOperationResult::InvalidOperation;
+	if (!EditedMembers[Index].IsValid())
+	{
+		Result = EPartyOperationResult::NotInParty;
+		return;
+	}
+	if (IsPartyMemberRequired(EditedMembers[Index]))
+	{
+		Result = EPartyOperationResult::RequiredPartyMember;
+		return;
+	}
+	TArray<FRPGId> Candidate = EditedMembers;
+	Candidate[Index] = FRPGId();
+	PendingPartyMembers = MoveTemp(Candidate);
+	Result = EPartyOperationResult::Success;
 }
 
-bool UCharacterSubsystem::IsPartyMember(const FRPGId& Id) const
+bool UCharacterSubsystem::IsPartyMember(FRPGId Id) const
 {
 	return PartyMemberIds.Contains(Id);
 }
 
-int32 UCharacterSubsystem::GetPartyIndexById(const FRPGId& Id) const
+int32 UCharacterSubsystem::GetPartyIndexById(FRPGId Id) const
 {
-	return PartyMemberIds.Find(Id);
+	return GetEditedPartyMembers().Find(Id);
 }
 
-bool UCharacterSubsystem::CanJoinParty(const FRPGId& Id) const
+bool UCharacterSubsystem::CanJoinParty(FRPGId Id) const
 {
-	return IsAvailable(Id);
+	const FCharacterRosterState State = GetCharacterRosterState(Id);
+	return State.bUnlocked && !State.bTemporarilyAway;
 }
 
 bool UCharacterSubsystem::IsPartyEmpty() const
 {
-	return PartyMemberIds.IsEmpty() || !PartyMemberIds.FindByPredicate([](FRPGId Item)
-		{
-			return Item.IsValid();
-		});
+	return !GetEditedPartyMembers().ContainsByPredicate([](const FRPGId& Id) { return Id.IsValid(); });
 }
 
 void UCharacterSubsystem::PossessParty()
 {
 	if (ARPGPlayerController* PC = Cast<ARPGPlayerController>(UGameplayStatics::GetPlayerController(GetWorld(), 0)))
 	{
-		PC->PossessCharacter(GetPartyMemberInstances()[PlayerPartyIndex]);
+		if (ABaseCharacter* Member = GetPlayerCharacter()) { PC->PossessCharacter(Member); }
 	}
 }
 
 void UCharacterSubsystem::SwitchToCharacter(ESwitchCharacterPolicy SwitchPolicy, float DurationOverridden, bool bCanSwitchToDead)
 {
-	auto GetNextIndex = [](ESwitchCharacterPolicy InSwitchPolicy)
-		{
-			return InSwitchPolicy == ESwitchCharacterPolicy::ToNext ? 1 : -1;
-		};
-
-	int32 Index = PlayerPartyIndex + GetNextIndex(SwitchPolicy);
-
-	while (Index != PlayerPartyIndex)
+	const int32 Count = PartyMemberGuids.Num();
+	const int32 Direction = SwitchPolicy == ESwitchCharacterPolicy::ToNext ? 1 : -1;
+	for (int32 Step = 1; Step < Count; ++Step)
 	{
-		if (Index >= PartyMemberGuids.Num())
-		{
-			Index = 0;
-		}
-		else if (Index < 0)
-		{
-			Index = PartyMemberGuids.Num() - 1;
-		}
-
-		ABaseCharacter* Current = InstanceCharacters.FindRef(PartyMemberGuids[Index]);
-		check(Current);
-
-		if (bCanSwitchToDead || !(Current->CombatComponent && Current->CombatComponent->IsCharacterDead()))
+		const int32 Index = (FMath::Clamp(PlayerPartyIndex, 0, Count - 1) + Count + Direction * Step) % Count;
+		const ABaseCharacter* Candidate = FindCharacterByInstanceId(PartyMemberGuids[Index]);
+		if (Candidate && (bCanSwitchToDead || !(Candidate->CombatComponent && Candidate->CombatComponent->IsCharacterDead())))
 		{
 			SwitchPlayerCharacterByIndex(Index, DurationOverridden);
 			return;
 		}
-
-		Index += GetNextIndex(SwitchPolicy);
 	}
 }
 
 void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const float DurationOverridden)
 {
-	if (!PartyMemberGuids.IsValidIndex(Index))
+	if (bIsSpawningPartyMembers || !PartyMemberGuids.IsValidIndex(Index) || !PartyMemberIds.IsValidIndex(Index) || !CanJoinParty(PartyMemberIds[Index]))
 	{
 		return;
 	}
 
 	if (APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0))
 	{
-		ABaseCharacter* NewPlayerCharacter = InstanceCharacters.FindRef(PartyMemberGuids[Index]);
+		ABaseCharacter* NewPlayerCharacter = InstanceCharacters.FindRef(PartyMemberGuids[Index]).Get();
 
-		if (NewPlayerCharacter)
+		if (NewPlayerCharacter && NewPlayerCharacter->GetId() == PartyMemberIds[Index])
 		{
 			if (GetPlayerCharacter() == NewPlayerCharacter)
 			{
@@ -1031,9 +1225,21 @@ void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const 
 					NewPlayerCharacter,
 					DurationOverridden >= 0.0f ? DurationOverridden : SwitchCharacterDuration,
 					nullptr,
-					[this, Index, NewPlayerCharacter](const FVector& Position, const FRotator& Rotation) {
-						PlayerPartyIndex = Index;
-						UpdatePossessedCharacter(NewPlayerCharacter, Position, Rotation);
+					[WeakThis = TWeakObjectPtr<UCharacterSubsystem>(this), Guid = NewPlayerCharacter->GetInstanceId()](const FVector& Position, const FRotator& Rotation) {
+						UCharacterSubsystem* Characters = WeakThis.Get();
+						if (!Characters) { return; }
+						const int32 CurrentIndex = Characters->PartyMemberGuids.Find(Guid);
+						ABaseCharacter* Target = Characters->FindCharacterByInstanceId(Guid);
+						if (!Target || !Characters->PartyMemberIds.IsValidIndex(CurrentIndex) || Characters->PartyMemberIds[CurrentIndex] != Target->GetId())
+						{
+							if (APlayerController* PC = UGameplayStatics::GetPlayerController(Characters->GetWorld(), 0))
+							{
+								if (UCharacterControlComponent* Control = PC->FindComponentByClass<UCharacterControlComponent>()) { Control->EnableAllInputs(); }
+							}
+							return;
+						}
+						Characters->PlayerPartyIndex = CurrentIndex;
+						Characters->UpdatePossessedCharacter(Target, Position, Rotation);
 					}
 				);
 			}
@@ -1041,7 +1247,7 @@ void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const 
 	}
 }
 
-void UCharacterSubsystem::SwitchPlayerCharacterById(const FRPGId& Id, const float DurationOverridden)
+void UCharacterSubsystem::SwitchPlayerCharacterById(FRPGId Id, const float DurationOverridden)
 {
 	SwitchPlayerCharacterByIndex(PartyMemberIds.IndexOfByKey(Id), DurationOverridden);
 }
@@ -1090,6 +1296,8 @@ void UCharacterSubsystem::SaveDataTo(FInstancedStruct& SaveData)
 
 	CharacterSave.PlayerPartyIndex = PlayerPartyIndex;
 	CharacterSave.PartyMembers = PartyMemberIds;
+	CharacterSave.Roster = CharacterRoster;
+	CharacterSave.RequiredPartyMembers = RequiredPartyMemberIds;
 
 	SaveData.InitializeAs<FCharacterSaveModule>(CharacterSave);
 }
@@ -1098,23 +1306,32 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 {
 	// GameInstanceSubsystem survives map changes and repeated loads. Clear the
 	// previous runtime layer before accepting the new saved data.
-	const uint32 ThisLoadRequest = LoadRequestSerial;
+	const uint32 ThisLoadRequest = ++LoadRequestSerial;
 	TWeakObjectPtr<UCharacterSubsystem> WeakThis(this);
+	PendingPartyMembers.Reset();
 
 	if (const FCharacterSaveModule* CharacterSave = SaveData.GetPtr<FCharacterSaveModule>())
 	{
 		CharacterDataMap = CharacterSave->CharacterData;
 		PlayerPartyIndex = CharacterSave->PlayerPartyIndex;
 		PartyMemberIds = CharacterSave->PartyMembers;
+		CharacterRoster = CharacterSave->Roster;
+		RequiredPartyMemberIds = CharacterSave->RequiredPartyMembers;
 
+		OnCharacterDataRestored.Broadcast();
+		OnCharacterRosterChanged.Broadcast();
 		OnLoadComplete().Broadcast();
 
 		return;
 	}
 
+	CharacterDataMap.Reset();
+	CharacterRoster.Reset();
+	RequiredPartyMemberIds.Reset();
 	const UCharacterSystemSettings* Settings = GetDefault<UCharacterSystemSettings>();
 	if (!Settings)
 	{
+		OnCharacterDataRestored.Broadcast();
 		OnLoadComplete().Broadcast();
 		return;
 	}
@@ -1122,8 +1339,11 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 	PartyMemberIds = Settings->DefaultPartyMembers;
 	PlayerPartyIndex = Settings->DefaultPlayerIndex;
 	const TArray<FRPGId> DefaultParty = Settings->DefaultPartyMembers;
-	
-	URPGAssetLibrary::LoadAssetArrayByRPGIdsAsync(Settings->PlayableCharacters, {},
+	TArray<FRPGId> RosterIds = Settings->PlayableCharacters;
+	for (const FRPGId& Id : DefaultParty) { RosterIds.AddUnique(Id); }
+	RosterIds.RemoveAll([](const FRPGId& Id) { return !Id.IsValid(); });
+
+	URPGAssetLibrary::LoadAssetArrayByRPGIdsAsync(RosterIds, {},
 		[WeakThis, ThisLoadRequest, DefaultParty](TArray<URPGPrimaryAsset*> Result)
 		{
 			UCharacterSubsystem* StrongThis = WeakThis.Get();
@@ -1136,10 +1356,14 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 			{
 				if (UCharacterAsset* CharacterAsset = Cast<UCharacterAsset>(Asset))
 				{
-					StrongThis->CharacterDataMap.Add(Asset->GetId(), CharacterAsset->GetDefaultData());
+					const FRPGId Id = CharacterAsset->GetId();
+					StrongThis->CharacterDataMap.Add(Id, CharacterAsset->GetDefaultData());
+					StrongThis->CharacterRoster.Add(Id).bUnlocked = CharacterAsset->StartsUnlocked() || DefaultParty.Contains(Id);
 				}
 			}
 
+			StrongThis->OnCharacterDataRestored.Broadcast();
+			StrongThis->OnCharacterRosterChanged.Broadcast();
 			StrongThis->OnLoadComplete().Broadcast();
 		});
 }
@@ -1149,3 +1373,11 @@ FSimpleMulticastDelegate& UCharacterSubsystem::OnLoadComplete()
 	return LoadCompleteDelegate;
 }
 
+
+TRPGCoroutine<TRPGAsyncResult<ABaseCharacter*>> UCharacterSubsystem::SpawnSceneCharacterAsync(
+	FRPGId Id, TSubclassOf<ABaseCharacter> CharacterClass, FVector Location, FRotator Rotation)
+{
+	if (!GetWorld() || !GetWorld()->HasBegunPlay())
+	{ co_return TRPGAsyncResult<ABaseCharacter*>::Failure(TEXT("Character.WorldNotReady"), TEXT("Scene spawning requires a world in play.")); }
+	co_return co_await SpawnCharacterCoreAsync(Id, CharacterClass, Location, Rotation);
+}

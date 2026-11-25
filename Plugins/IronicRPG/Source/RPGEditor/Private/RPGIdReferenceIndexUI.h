@@ -2,9 +2,12 @@
 
 #pragma once
 
+#include "CoreMinimal.h"
+
+class SWidget;
+
 class FRPGIdReferenceIndexUI
 {
 public:
-	static void Register();
-	static void Unregister();
+	static TSharedRef<SWidget> CreateContent();
 };

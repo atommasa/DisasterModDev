@@ -6,6 +6,8 @@
 #include "UObject/Interface.h"
 #include "NavigationInterface.generated.h"
 
+class UWidget;
+
 // This class does not need to be modified.
 UINTERFACE(MinimalAPI)
 class UNavigationInterface : public UInterface
@@ -24,7 +26,7 @@ public:
 	virtual bool Navigate(EUINavigation Direction) = 0;
 
 	virtual void SetNavigationFocus(FIntPoint Coord) {}
-	virtual void SetNavigationFocusByWidget(class UInteractiveWidget* Widget) {}
+	virtual void SetNavigationFocusByWidget(UWidget* Widget) {}
 	virtual void ResetNavigationFocus() {}
 	virtual FIntPoint GetCurrentFocusCoord() const { return FIntPoint(0, 0); }
 };

@@ -51,7 +51,7 @@ enum class EAttributeProvider : uint8
 };
 
 /**
- * The way an ability was granted to a character.
+ * Legacy serialized policy. New records use independent persistence and asset eligibility settings.
  */
 UENUM(BlueprintType)
 enum class EAbilitySavePolicy : uint8
@@ -130,7 +130,7 @@ enum class EEffectRelationType : uint8
  * Struct to define an ability by its Id and level.
  */
 USTRUCT(BlueprintType)
-struct FAbilityData
+struct RPGCORE_API FAbilityData
 {
 	GENERATED_BODY()
 
@@ -142,8 +142,12 @@ struct FAbilityData
 	UPROPERTY(EditAnywhere, BlueprintReadWrite)
 	int32 Level = 1;
 
-	// The way this ability was granted.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(InvalidEnumValues = "NonSavable", EditCondition = "bSavePolicyLock == false", HideEditConditionToggle))
+	// Saves this learned record; independent from equipment and AI eligibility.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, meta=(EditCondition="bSavePolicyLock == false", HideEditConditionToggle))
+	bool bSaveToCharacterData = false;
+
+	// Read compatibility for existing assets and saves. Do not use for new gameplay decisions.
+	UPROPERTY(BlueprintReadOnly, meta=(DeprecatedProperty, DeprecationMessage="Use bSaveToCharacterData and AbilityAsset eligibility settings."))
 	EAbilitySavePolicy AbilityGrantType = EAbilitySavePolicy::Default;
 
 	// The ability asset reference.
@@ -156,16 +160,24 @@ struct FAbilityData
 
 	FAbilityData() = default;
 
-	FAbilityData(FRPGId InAbilityId, int32 InLevel, EAbilitySavePolicy InGrantType)
-		: AbilityId(InAbilityId), Level(InLevel), AbilityGrantType(InGrantType)
+	FAbilityData(FRPGId InAbilityId, int32 InLevel, bool bInSaveToCharacterData = false)
+		: AbilityId(InAbilityId), Level(InLevel), bSaveToCharacterData(bInSaveToCharacterData)
 	{
 	}
+
+	void PostSerialize(const FArchive& Ar);
 
 #if WITH_EDITORONLY_DATA
 	UPROPERTY()
 	bool bSavePolicyLock = false;
 #endif // WITH_EDITORONLY_DATA
 
+};
+
+template<>
+struct TStructOpsTypeTraits<FAbilityData> : TStructOpsTypeTraitsBase2<FAbilityData>
+{
+	enum { WithPostSerialize = true };
 };
 
 /**
@@ -235,6 +247,13 @@ struct FAbilityModifierFormula
 	FGameplayTag EffectTypeTag;
 };
 
+/** Shared formula arithmetic; callers choose base/current values and provider semantics. */
+namespace RPGFormula
+{
+	RPGCORE_API float Evaluate(const FAbilityFormula& Formula, float Level,
+		TFunctionRef<bool(EAttributeProvider, const FGameplayAttribute&, float&)> ResolveAttribute);
+}
+
 /**
  * An ability effect specification formula.
  */
@@ -250,6 +269,10 @@ struct FAbilityEffectSpec
 	// Tag identifying the effect.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(EditCondition = "ApplyPolicy == EEffectApplyPolicy::ByNotification"))
 	FGameplayTag EffectTag;
+
+	// Apply on end if notification missed.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, meta=(EditCondition = "ApplyPolicy == EEffectApplyPolicy::ByNotification"))
+	bool bIfNotificationMissed = false;
 
 	// The gameplay effect class to apply.
 	UPROPERTY(EditAnywhere)

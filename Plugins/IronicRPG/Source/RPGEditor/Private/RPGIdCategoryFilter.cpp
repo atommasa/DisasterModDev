@@ -75,14 +75,16 @@ bool FRPGIdCategoryFilterModel::Matches(const FAssetData& Asset, bool bRegistryR
 	if (!bRegistryReady) { bUnknown = true; return false; }
 	FName Type, Id;
 	// false is mandatory: this lookup must never initiate loading.
-	if (const auto* Owner = Cast<URPGPrimaryAsset>(Asset.FastGetAsset(false)))
+	if (const auto* Owner = URPGPrimaryAsset::ResolveDefinition(Asset.FastGetAsset(false)))
 	{
 		Type = Owner->GetAssetType();
 		Id = Owner->GetId().Id;
 	}
 	else
 	{
-		const FName* KnownType = ClassTypes.Find(Asset.AssetClassPath);
+		FName BlueprintType;
+		const bool bBlueprint = Asset.GetTagValue(TEXT("RPGBlueprintType"), BlueprintType) && Prefixes.Contains(BlueprintType);
+		const FName* KnownType = bBlueprint ? &BlueprintType : ClassTypes.Find(Asset.AssetClassPath);
 		if (!KnownType)
 		{
 			bUnknown = Asset.TagsAndValues.Contains(TEXT("RPGId"));

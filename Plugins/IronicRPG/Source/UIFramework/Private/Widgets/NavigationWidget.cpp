@@ -71,6 +71,7 @@ void UNavigationWidget::ClearDynamicNavigationRegions()
 void UNavigationWidget::RebuildNavigation()
 {
     const FName PreviousFocusNavigationId = CurrentFocusNavigationId;
+    const TWeakObjectPtr<UInteractiveWidget> PreviousFocusedWidget = GetFocusedNavigationWidget();
 
     ButtonCoordMap.Empty();
     NavigationNodes.Empty();
@@ -103,7 +104,6 @@ void UNavigationWidget::RebuildNavigation()
         MaxRow = FMath::Max(MaxRow, Entry.Key.Y + 1);
         MaxCol = FMath::Max(MaxCol, Entry.Key.X + 1);
         AddNavigationNode(Entry.Value);
-        BindWidgetToNavigation(Entry.Value);
     }
 
     // Legacy grid remains an auto-generation source, not the runtime routing model.
@@ -128,6 +128,15 @@ void UNavigationWidget::RebuildNavigation()
             {
                 CurrentFocusCoord = *Coord;
             }
+        }
+    }
+
+    if (UInteractiveWidget* Previous = PreviousFocusedWidget.Get(); Previous && Previous != GetFocusedNavigationWidget())
+    {
+        Previous->PlayUnhover();
+        if (UInteractiveWidget* Current = GetFocusedNavigationWidget())
+        {
+            Current->PlayHover();
         }
     }
 }
@@ -159,6 +168,7 @@ FName UNavigationWidget::AddNavigationNode(UInteractiveWidget* Widget)
 
     FRPGRuntimeNavigationNode& Node = NavigationNodes.FindOrAdd(Id);
     Node.Widget = Widget;
+    Widget->NavigationOwner = this;
     return Id;
 }
 
@@ -252,7 +262,6 @@ void UNavigationWidget::BuildRegionNavigation(const FRPGRuntimeNavigationRegion&
     for (UInteractiveWidget* Widget : Widgets)
     {
         AddNavigationNode(Widget);
-        BindWidgetToNavigation(Widget);
     }
 
     switch (Region.Layout)
@@ -578,11 +587,11 @@ bool UNavigationWidget::SetNavigationFocusById(FName NavigationId)
         return false;
     }
 
-    SetNavigationFocusInternal(NavigationId, true);
+    SetNavigationFocusInternal(NavigationId);
     return true;
 }
 
-void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool bPlayVisualFeedback)
+void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool bNotifyNavigation)
 {
     if (NewNavigationId.IsNone() || NewNavigationId == CurrentFocusNavigationId)
     {
@@ -602,7 +611,6 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
 
     UInteractiveWidget* NewWidget = NewNode->Widget;
 
-    const FIntPoint LastCoord = CurrentFocusCoord;
     const FIntPoint* NewCoord = ButtonCoordMap.FindKey(NewWidget);
 
 #if WITH_EDITORONLY_DATA
@@ -624,17 +632,17 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
         CurrentFocusCoord = *NewCoord;
     }
 
-    if (bPlayVisualFeedback)
+    if (OldWidget)
     {
-        if (OldWidget)
-        {
-            OldWidget->PlayUnhover();
-        }
-
-        NewWidget->PlayHover();
+        OldWidget->PlayUnhover();
     }
+    if (GetFocusedNavigationWidget() != NewWidget)
+    {
+        return;
+    }
+    NewWidget->PlayHover();
 
-    if (IsTop())
+    if (bNotifyNavigation && GetFocusedNavigationWidget() == NewWidget && IsTop())
     {
         OnNavigate(
             NewWidget,
@@ -645,25 +653,9 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
     }
 }
 
-void UNavigationWidget::SetNavigationFocusByWidget(UInteractiveWidget* Widget)
+void UNavigationWidget::SetNavigationFocusByWidget(UWidget* Widget)
 {
-    if (!Widget)
-    {
-        return;
-    }
-
-    const FName Id = GetNavigationIdForWidget(Widget);
-    if (!NavigationNodes.Contains(Id))
-    {
-        return;
-    }
-
-    // Mouse hover already played the visual feedback in InteractiveWidget.
-    CurrentFocusNavigationId = Id;
-    if (const FIntPoint* Coord = ButtonCoordMap.FindKey(Widget))
-    {
-        CurrentFocusCoord = *Coord;
-    }
+    SetNavigationFocusInternal(FindNavigationIdForWidget(Cast<UInteractiveWidget>(Widget)), false);
 }
 
 void UNavigationWidget::ResetNavigationFocus()
@@ -727,7 +719,7 @@ bool UNavigationWidget::Navigate(EUINavigation Direction)
         return false;
     }
 
-    SetNavigationFocusInternal(TargetId, true);
+    SetNavigationFocusInternal(TargetId);
     PlayUISoundEffect(NavigationSound);
     return true;
 }
@@ -914,10 +906,13 @@ bool UNavigationWidget::IsWidgetNavigatable(const UInteractiveWidget* Widget) co
     return Widget && Widget->GetVisibility() != ESlateVisibility::Collapsed && Widget->GetVisibility() != ESlateVisibility::Hidden;
 }
 
-void UNavigationWidget::BindWidgetToNavigation(UInteractiveWidget* Widget)
+FName UNavigationWidget::FindNavigationIdForWidget(const UInteractiveWidget* Widget) const
 {
-    if (Widget)
+    if (!Widget)
     {
-        Widget->OnWidgetHovered.AddUniqueDynamic(this, &UNavigationWidget::SetNavigationFocusByWidget);
+        return NAME_None;
     }
+    const FName Id = GetNavigationIdForWidget(Widget);
+    const FRPGRuntimeNavigationNode* Node = NavigationNodes.Find(Id);
+    return Node && Node->Widget == Widget ? Id : NAME_None;
 }

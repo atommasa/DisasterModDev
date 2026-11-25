@@ -247,9 +247,24 @@ const FBPVariableDescription* FNarrativeSetVariablesNodeInfoHelper::FindBPVariab
 
 bool UNarrativeSetVariablesNodeInfo::ApplyVariablesToObject(UObject* TargetObject) const
 {
-	if (!TargetObject)
+	if (!TargetObject || TargetObject->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
 	{
 		return false;
+	}
+
+	// Validate the entire assignment before modifying the session instance.
+	for (const FNarrativeVariableAssignment& Assignment : VariableAssignments)
+	{
+		if (Assignment.VariableName.IsNone())
+		{
+			continue;
+		}
+		const FProperty* TargetProperty = FindFProperty<FProperty>(TargetObject->GetClass(), Assignment.VariableName);
+		const FPropertyBagPropertyDesc* Source = Assignment.Value.FindPropertyDescByName(FNarrativeSetVariablesNodeInfoHelper::ValuePropertyName);
+		if (!TargetProperty || !Source || !Source->CachedProperty || !Source->CachedProperty->SameType(TargetProperty))
+		{
+			return false;
+		}
 	}
 
 	bool bAppliedAll = true;

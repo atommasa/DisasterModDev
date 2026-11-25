@@ -2,6 +2,13 @@
 
 
 #include "Abilities/RPGGameplayAbility.h"
+#include "Targeting/AbilityTask_AimAtActionTarget.h"
+#include "Targeting/AbilityTask_MeleeContactWindow.h"
+#include "Targeting/CombatTargetingLibrary.h"
+#include "Characters/CombatSignalSubsystem.h"
+#include "Controllers/RPGAIController.h"
+#include "Characters/CombatActorValidation.h"
+#include "Characters/Components/CombatComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Characters/Components/CharacterAbilitySystemComponent.h"
@@ -21,6 +28,15 @@ UE_DEFINE_GAMEPLAY_TAG_COMMENT(Ability_Cooldown, "Ability.Cooldown", "This tag i
 
 UE_DEFINE_GAMEPLAY_TAG_COMMENT(Ability_Data_EffectSpecIndex, "Ability.Data.EffectSpecIndex", "Index of the ability effect spec used by RPG execution calculation.")
 
+URPGAbilitySystemComponent* URPGGameplayAbility::GetRPGAbilitySystemComponentFromActorInfo() const
+{
+	return CurrentActorInfo ? Cast<URPGAbilitySystemComponent>(CurrentActorInfo->AbilitySystemComponent.Get()) : nullptr;
+}
+
+ABaseCharacter* URPGGameplayAbility::GetAvatarBaseCharacter() const
+{
+	return CurrentActorInfo ? Cast<ABaseCharacter>(CurrentActorInfo->AvatarActor.Get()) : nullptr;
+}
 void URPGGameplayAbility::InitAbilityFrom(const UAbilityAsset* InAbilityAsset)
 {
 	if (!InAbilityAsset)
@@ -107,20 +123,102 @@ URPGGameplayAbility::URPGGameplayAbility(const FObjectInitializer& ObjectInitial
 	InstancingPolicy = EGameplayAbilityInstancingPolicy::InstancedPerActor;
 }
 
+void URPGGameplayAbility::PreActivate(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo, FOnGameplayAbilityEnded::FDelegate* OnGameplayAbilityEndedDelegate,
+	const FGameplayEventData* TriggerEventData)
+{
+	URPGAbilitySystemComponent* ASC = ActorInfo ? Cast<URPGAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get()) : nullptr;
+	const FGameplayTag InputTag = ASC && !TriggerEventData ? ASC->ConsumeActivationInputTag(Handle) : FGameplayTag();
+	if (IsInstantiated()) { ActivationInputTag = InputTag; }
+	// Snapshot before activation-owned tags, cancellation, or activated callbacks can re-enter gameplay.
+	Super::PreActivate(Handle, ActorInfo, ActivationInfo, OnGameplayAbilityEndedDelegate, TriggerEventData);
+}
+
 void URPGGameplayAbility::ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData)
 {
-	if (AbilityCostSpec.CostPolicy == ECostPolicy::OnActivation && !CommitAbility(Handle, ActorInfo, ActivationInfo))
+	const uint64 ActivationSerial = ++RPGActivationSerial;
+	bIsEndingRPGAbility = false;
+	bAllowEndingTargetResolution = false;
+	bDidStartActivation = false;
+	NotificationReceivedSpecIndices.Reset();
+	ActionApproachTask = nullptr;
+	bApproachAttempted = false;
+	ActionTargetingPhase.Reset();
+	ActionTarget.Reset();
+	bContactAttempted = false;
+	bActionTargetFromPlayerView = false;
+	ActionSource.Reset();
+	ActionController.Reset();
+	bHasRequestedActionTarget = false;
+	bRequestedNoExternalTarget = false;
+	if (TriggerEventData)
+	{
+		auto* Envelope = const_cast<UAbilityActivationTargetContext*>(Cast<UAbilityActivationTargetContext>(TriggerEventData->OptionalObject));
+		if (Envelope)
+		{
+			if (Envelope->bConsumed || Envelope->Spec != Handle || Envelope->Avatar != ActorInfo->AvatarActor
+				|| Envelope->GetOuter() != ActorInfo->AbilitySystemComponent.Get()
+				|| Envelope->ActorInfoGeneration != CastChecked<URPGAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get())->GetActorInfoGeneration())
+			{
+				EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+				return;
+			}
+			Envelope->bConsumed = true;
+			ActionActorInfoGeneration = Envelope->ActorInfoGeneration;
+			bHasRequestedActionTarget = true;
+			bRequestedNoExternalTarget = Envelope->Target.Mode == EAbilityTargetMode::NoExternalTarget;
+			ActionTarget = Envelope->Target.Actor;
+			ActionSource = GetAvatarBaseCharacter();
+			ActionController = ActionSource.IsValid() ? ActionSource->GetController() : nullptr;
+			ActionDirection = ActionSource.IsValid() ? ActionSource->GetActorForwardVector() : FVector::ForwardVector;
+		}
+	}
+	if (bHasRequestedActionTarget || (AbilityAsset && AbilityAsset->GetTargetingProfile()))
+	{
+		const bool bTargetReady = bHasRequestedActionTarget ? IsActionTargetCurrent() : AcquireActionTarget();
+		if (!IsActive() || RPGActivationSerial != ActivationSerial) { return; }
+		if (!bTargetReady)
+		{
+			EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+			return;
+		}
+	}
+
+	const bool bCommitted = AbilityCostSpec.CostPolicy != ECostPolicy::OnActivation || CommitAbility(Handle, ActorInfo, ActivationInfo);
+	// Commit callbacks may synchronously end this activation.
+	if (!IsActive() || RPGActivationSerial != ActivationSerial)
+	{
+		return;
+	}
+	if (!bCommitted)
+	{
+		EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
+		return;
+	}
+	if ((bHasRequestedActionTarget || (AbilityAsset && AbilityAsset->GetTargetingProfile())) && !IsActionTargetCurrent())
 	{
 		EndAbility(Handle, ActorInfo, ActivationInfo, true, true);
 		return;
 	}
 
+	bDidStartActivation = true;
+
 	if (!bCanMoveWhileCasting)
 	{
 		if (ABaseCharacter* Character = Cast<ABaseCharacter>(ActorInfo->AvatarActor.Get()))
 		{
-			Character->GetCharacterMovement()->SetMovementMode(MOVE_None);
+			CastingMovementComponent = Cast<URPGCharacterMovementComponent>(Character->GetCharacterMovement());
+			if (URPGCharacterMovementComponent* Movement = CastingMovementComponent.Get())
+			{
+				Movement->AcquireCastingMovementLock(this, CastingMovementLockHandle);
+			}
 		}
+	}
+
+	// Lock acquisition changes movement mode and can synchronously invoke Blueprint end logic.
+	if (!IsActive() || RPGActivationSerial != ActivationSerial)
+	{
+		return;
 	}
 
 	UAbilityTask_WaitGameplayEvent* WaitStartTask = UAbilityTask_WaitGameplayEvent::WaitGameplayEvent(
@@ -153,23 +251,87 @@ void URPGGameplayAbility::ActivateAbility(const FGameplayAbilitySpecHandle Handl
 
 	Super::ActivateAbility(Handle, ActorInfo, ActivationInfo, TriggerEventData);
 
-	StartResolveTargets(EEffectApplyPolicy::ByActivation);
+	if (IsActive() && RPGActivationSerial == ActivationSerial)
+	{
+		StartResolveTargets(EEffectApplyPolicy::ByActivation);
+	}
 }
 
-void URPGGameplayAbility::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
+void URPGGameplayAbility::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
+	const FGameplayAbilityActivationInfo ActivationInfo, bool bReplicateEndAbility, bool bWasCancelled)
 {
-	StartResolveTargets(EEffectApplyPolicy::BeforeEndAbility);
-
-	if (!bCanMoveWhileCasting)
+	if (bIsEndingRPGAbility || !IsEndAbilityValid(Handle, ActorInfo))
 	{
-		// TODO: 應該要恢復原本的移動模式，而不是直接設成走路模式
-		if (ABaseCharacter* Character = Cast<ABaseCharacter>(ActorInfo->AvatarActor.Get()))
+		return;
+	}
+
+	// Let GAS defer the entire override while it holds an ability scope lock.
+	if (ScopeLockCount > 0)
+	{
+		Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+		return;
+	}
+
+	TGuardValue<bool> EndingGuard(bIsEndingRPGAbility, true);
+	StopActionTargetApproach();
+	StopActionTargetContact();
+	if (ActionAimTask) { ActionAimTask->EndTask(); ActionAimTask = nullptr; }
+	if (GetName().Contains(TEXT("GA_Death")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[DEBUG-DEATH-20261015] DeathEnd Owner=%s Ability=%s Cancelled=%d NotifyReceived=%d"),
+			*GetNameSafe(ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr), *GetName(), bWasCancelled,
+			NotificationReceivedSpecIndices.Contains(0));
+	}
+	StopAllTargetResolvers();
+
+	// Existing end policies may produce synchronous results, but cannot leave
+	// a hit window or asynchronous resolution running after GAS has ended.
+	{
+		TGuardValue<bool> EndResolutionGuard(bAllowEndingTargetResolution, true);
+		if (bDidStartActivation)
 		{
-			Character->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+			for (int32 Index = 0; Index < EffectSpecs.Num(); ++Index)
+			{
+				const FAbilityEffectSpec& Spec = EffectSpecs[Index];
+				if (Spec.ApplyPolicy == EEffectApplyPolicy::ByNotification && Spec.bIfNotificationMissed
+					&& Spec.TargetResolver && !NotificationReceivedSpecIndices.Contains(Index))
+				{
+					NotificationReceivedSpecIndices.Add(Index);
+					UE_LOG(LogTemp, Display,
+						TEXT("%s: missing effect Notify for spec %d (%s); applying fallback on ability end."),
+						*GetName(), Index, *Spec.EffectTag.ToString());
+					StartResolveTargetsForSpec(Index);
+				}
+			}
+		}
+		if (bDidStartActivation || !AbilityAsset || !AbilityAsset->GetTargetingProfile())
+		{
+			StartResolveTargets(EEffectApplyPolicy::BeforeEndAbility);
 		}
 	}
 
+	StopAllTargetResolvers();
+	bDidStartActivation = false;
+	NotificationReceivedSpecIndices.Reset();
+	ActionTarget.Reset();
+	bContactAttempted = false;
+	bActionTargetFromPlayerView = false;
+	ActionSource.Reset();
+	ActionController.Reset();
+
+	// Clear local ownership before release can re-enter gameplay through a movement callback.
+	const FGuid ReleasedHandle = CastingMovementLockHandle;
+	URPGCharacterMovementComponent* Movement = CastingMovementComponent.Get();
+	CastingMovementLockHandle.Invalidate();
+	CastingMovementComponent.Reset();
+	if (Movement)
+	{
+		Movement->ReleaseCastingMovementLock(this, ReleasedHandle);
+	}
+
 	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+	// End callbacks may already have reactivated the same per-actor instance.
+	if (!IsActive()) { ActivationInputTag = FGameplayTag(); }
 }
 
 const FGameplayTagContainer* URPGGameplayAbility::GetCooldownTags() const
@@ -413,32 +575,89 @@ void URPGGameplayAbility::ApplyEffectToTarget(int32 EffectSpecIndex, FAbilityEff
 
 void URPGGameplayAbility::StartResolveTargets(EEffectApplyPolicy ApplyPolicy, const FGameplayTag* EffectTagPtr)
 {
-	FGameplayTag EffectTag;
+	const FGameplayTag EffectTag =
+		ApplyPolicy == EEffectApplyPolicy::ByNotification && EffectTagPtr ? *EffectTagPtr : FGameplayTag();
 
-	if (ApplyPolicy == EEffectApplyPolicy::ByNotification && EffectTagPtr)
+	for (int32 Index = 0; Index < EffectSpecs.Num(); ++Index)
 	{
-		EffectTag = *EffectTagPtr;
+		const FAbilityEffectSpec& Spec = EffectSpecs[Index];
+		if (Spec.ApplyPolicy != ApplyPolicy || Spec.EffectTag != EffectTag || !Spec.TargetResolver)
+		{
+			continue;
+		}
+
+		if (ApplyPolicy == EEffectApplyPolicy::ByNotification && Spec.bIfNotificationMissed)
+		{
+			if (NotificationReceivedSpecIndices.Contains(Index))
+			{
+				continue;
+			}
+			NotificationReceivedSpecIndices.Add(Index);
+		}
+
+		StartResolveTargetsForSpec(Index);
+	}
+}
+
+void URPGGameplayAbility::StartResolveTargetsForSpec(int32 EffectSpecIndex)
+{
+	if (!IsActive() || (bIsEndingRPGAbility && !bAllowEndingTargetResolution)
+		|| !CurrentActorInfo || !EffectSpecs.IsValidIndex(EffectSpecIndex))
+	{
+		return;
 	}
 
-	for (FAbilityEffectSpec& Spec : EffectSpecs)
+	UAbilityTargetResolver* Resolver = EffectSpecs[EffectSpecIndex].TargetResolver;
+	if (!Resolver)
 	{
-		if (Spec.ApplyPolicy == ApplyPolicy)
-		{
-			if (EffectTag == Spec.EffectTag && Spec.TargetResolver)
-			{
-				if (!Spec.TargetResolver->OnTargetResolved.IsBound())
-				{
-					Spec.TargetResolver->OnTargetResolved.AddDynamic(this, &URPGGameplayAbility::OnTargetResolved);
-				}
+		return;
+	}
 
-				Spec.TargetResolver->StartResolveTargets(CurrentActorInfo->AvatarActor.Get());
-			}
-		}
+	// Restart a repeated Notify window without retaining its previous work.
+	StopResolveTargets(Resolver);
+	if (!IsActive() || (bIsEndingRPGAbility && !bAllowEndingTargetResolution))
+	{
+		return;
+	}
+
+	Resolver->OnTargetResolved.AddUniqueDynamic(this, &URPGGameplayAbility::OnTargetResolved);
+	WindowHitActors.Remove(Resolver);
+	ActiveTargetResolvers.Add(Resolver);
+	Resolver->StartResolveTargets(CurrentActorInfo->AvatarActor.Get());
+}
+
+void URPGGameplayAbility::StopResolveTargets(UAbilityTargetResolver* Resolver)
+{
+	if (!Resolver || ActiveTargetResolvers.Remove(Resolver) == 0)
+	{
+		return;
+	}
+
+	// End hooks may emit results or end GAS recursively. Disconnect first.
+	WindowHitActors.Remove(Resolver);
+	Resolver->OnTargetResolved.RemoveDynamic(this, &URPGGameplayAbility::OnTargetResolved);
+	Resolver->EndResolveTargets();
+}
+
+void URPGGameplayAbility::StopAllTargetResolvers()
+{
+	const TArray<TObjectPtr<UAbilityTargetResolver>> Resolvers = ActiveTargetResolvers.Array();
+	ActiveTargetResolvers.Reset();
+	WindowHitActors.Reset();
+	for (UAbilityTargetResolver* Resolver : Resolvers)
+	{
+		if (Resolver) { Resolver->OnTargetResolved.RemoveDynamic(this, &URPGGameplayAbility::OnTargetResolved); }
+	}
+	for (UAbilityTargetResolver* Resolver : Resolvers)
+	{
+		if (Resolver) { Resolver->EndResolveTargets(); }
 	}
 }
 
 void URPGGameplayAbility::OnStartEventReceived(FGameplayEventData Payload)
 {
+	if (!IsActive() || bIsEndingRPGAbility) { return; }
+
 	FGameplayTag EffectTag;
 
 	if (const UAnimNotifyState_TriggerEffect* NotifyState = Cast<UAnimNotifyState_TriggerEffect>(Payload.OptionalObject))
@@ -454,12 +673,17 @@ void URPGGameplayAbility::OnStartEventReceived(FGameplayEventData Payload)
 	{
 		return;
 	}
+	StopActionTargetAim();
+	StopActionTargetApproach();
 
+	if (ActionContactTask) { ActionContactTask->ObserveHitWindow(const_cast<UObject*>(Payload.OptionalObject.Get())); }
 	StartResolveTargets(EEffectApplyPolicy::ByNotification, &EffectTag);
 }
 
 void URPGGameplayAbility::OnEndEventReceived(FGameplayEventData Payload)
 {
+	if (!IsActive() || bIsEndingRPGAbility) { return; }
+
 	if (const UAnimNotifyState_TriggerEffect* NotifyState = Cast<UAnimNotifyState_TriggerEffect>(Payload.OptionalObject))
 	{
 		const FGameplayTag& FormulaTag = NotifyState->EffectTag;
@@ -468,7 +692,8 @@ void URPGGameplayAbility::OnEndEventReceived(FGameplayEventData Payload)
 		{
 			if (FormulaTag == Spec.EffectTag && Spec.TargetResolver)
 			{
-				Spec.TargetResolver->EndResolveTargets();
+				if (ActionContactTask) { ActionContactTask->EndHitWindow(const_cast<UObject*>(Payload.OptionalObject.Get())); }
+				StopResolveTargets(Spec.TargetResolver);
 			}
 		}
 	}
@@ -476,7 +701,8 @@ void URPGGameplayAbility::OnEndEventReceived(FGameplayEventData Payload)
 
 void URPGGameplayAbility::OnTargetResolved(UAbilityTargetResolver* Resolver, const FGameplayAbilityTargetDataHandle& TargetDataHandle)
 {
-	if (!Resolver)
+	if (!Resolver || !IsActive() || !ActiveTargetResolvers.Contains(Resolver)
+		|| (bIsEndingRPGAbility && !bAllowEndingTargetResolution))
 	{
 		return;
 	}
@@ -486,15 +712,48 @@ void URPGGameplayAbility::OnTargetResolved(UAbilityTargetResolver* Resolver, con
 
 	for (AActor* TargetActor : TargetActors)
 	{
+		if (AbilityAsset && AbilityAsset->GetTargetingProfile())
+		{
+			if (!IsValid(TargetActor) || TargetActor->IsActorBeingDestroyed() || !ActionSource.IsValid()
+				|| TargetActor->GetWorld() != ActionSource->GetWorld()) { continue; }
+			if (!UE::IronicRPG::Combat::IsActorAvailable(TargetActor))
+			{
+				// Acquisition excludes Dying actors; actual hits respect their explicit reaction window.
+				const UCombatComponent* Combat = TargetActor->FindComponentByClass<UCombatComponent>();
+				if (!Combat || !Combat->CanReceivePostDeathHitReaction()) { continue; }
+			}
+			if (AbilityAsset->GetbRestrictHitsToActionTarget() && TargetActor != ActionTarget.Get()) { continue; }
+			const UCombatTargetingProfile* Profile = AbilityAsset->GetTargetingProfile();
+			const IRPGTeamAgentInterface* Team = Cast<IRPGTeamAgentInterface>(ActionSource.Get());
+			const IRPGTeamAgentInterface* OtherTeam = Cast<IRPGTeamAgentInterface>(TargetActor);
+			if (Profile->Relation != ECombatTargetRelation::Any)
+			{
+				const ETeamAttitude::Type Relation = Profile->Relation == ECombatTargetRelation::Hostile ? ETeamAttitude::Hostile : ETeamAttitude::Friendly;
+				if (!Team || !OtherTeam || !Team->GetTeamTag().IsValid() || !OtherTeam->GetTeamTag().IsValid()
+					|| Team->GetTeamAttitudeTowards(static_cast<const AActor*>(TargetActor)) != Relation) { continue; }
+			}
+		}
 		if (UAbilitySystemComponent* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(TargetActor))
 		{
+			if (AbilityAsset && AbilityAsset->GetTargetingProfile())
+			{
+				const UCombatTargetingProfile* Profile = AbilityAsset->GetTargetingProfile();
+				if (!TargetASC->HasAllMatchingGameplayTags(Profile->RequiredTags) || TargetASC->HasAnyMatchingGameplayTags(Profile->BlockedTags)) { continue; }
+			}
 			if (TargetASC->HasAllMatchingGameplayTags(TargetRequiredTags) && !TargetASC->HasAnyMatchingGameplayTags(TargetBlockedTags))
 			{
+				if (AbilityAsset && AbilityAsset->GetTargetingProfile())
+				{
+					auto& Hits = WindowHitActors.FindOrAdd(Resolver);
+					if (Hits.Contains(TargetActor)) { continue; }
+					Hits.Add(TargetActor);
+				}
 				NewTargetDataHandle.Append(UAbilitySystemBlueprintLibrary::AbilityTargetDataFromActor(TargetActor));
 			}
 		}
 	}
 
+	if (AbilityAsset && AbilityAsset->GetTargetingProfile() && NewTargetDataHandle.Num() == 0) { return; }
 	for (int32 i = 0; i < EffectSpecs.Num(); ++i)
 	{
 		FAbilityEffectSpec& EffectSpec = EffectSpecs[i];

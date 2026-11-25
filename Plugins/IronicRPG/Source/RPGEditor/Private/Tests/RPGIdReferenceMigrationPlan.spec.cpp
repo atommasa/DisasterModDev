@@ -175,6 +175,7 @@ bool FRPGIdReferenceMigrationReleaseBoundaryTest::RunTest(const FString& Paramet
 	TMap<FSoftObjectPath, FName> Owners;
 	Owners.Add(Request.ExpectedOwner, Request.OldId.Id);
 	FRPGIdReferenceMigrationReleaseState ReleaseState;
+	ReleaseState.ReservedIds.Add(Request.OldId.Id);
 	ReleaseState.ReservedIds.Add(Request.NewId.Id);
 
 	const FRPGIdReferenceMigrationPlan Plan = FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
@@ -183,12 +184,35 @@ bool FRPGIdReferenceMigrationReleaseBoundaryTest::RunTest(const FString& Paramet
 	TestFalse(TEXT("Non-current source and reserved target fail closed"), Plan.IsReady());
 	TestTrue(TEXT("Source must belong to the current Release"), Plan.Issues.ContainsByPredicate([](const FRPGIdReferenceMigrationIssue& Issue)
 	{
-		return Issue.Code == ERPGIdReferenceMigrationIssueCode::OldIdNotCurrentRelease;
+		return Issue.Code == ERPGIdReferenceMigrationIssueCode::OldIdReserved;
 	}));
 	TestTrue(TEXT("Target must not be reserved by Release history"), Plan.Issues.ContainsByPredicate([](const FRPGIdReferenceMigrationIssue& Issue)
 	{
 		return Issue.Code == ERPGIdReferenceMigrationIssueCode::NewIdReserved;
 	}));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdDevelopmentRenamePlanTest,
+	"IronicRPG.RPGId.SaveMigration.ReferencePlan.DerivesDevelopmentModeFromHistory",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGIdDevelopmentRenamePlanTest::RunTest(const FString& Parameters)
+{
+	const FRPGIdReferenceMigrationRequest Request = MakeRequest();
+	TMap<FSoftObjectPath, FName> Owners{{Request.ExpectedOwner, Request.OldId.Id}};
+	FRPGIdReferenceAuditResult Audit;
+	Audit.Hits.Add({TEXT("/Game/Consumer.Consumer"), TEXT("ItemId")});
+	const FRPGIdReferenceMigrationPlan Development = FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
+		Request, Owners, {}, Audit, WritableArtifact);
+	TestTrue(TEXT("Complete unreserved authored rename is ready at the planner seam"), Development.IsReady());
+	TestEqual(TEXT("History selects Development Rename"), Development.Mode, ERPGIdReferenceMigrationMode::DevelopmentRename);
+	const FRPGIdReferenceMigrationPlan Released = FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
+		Request, Owners, MakeReleaseState(Request), Audit, WritableArtifact);
+	TestEqual(TEXT("Current release selects migration"), Released.Mode, ERPGIdReferenceMigrationMode::ReleasedMigration);
+	Audit.CoverageGaps.Add(FText::FromString(TEXT("Missing external actor")));
+	TestFalse(TEXT("Development mode retains coverage protection"), FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
+		Request, Owners, {}, Audit, WritableArtifact).IsReady());
 	return true;
 }
 

@@ -1,6 +1,7 @@
 // Copyright Ironic Studio. All Rights Reserved.
 
 #include "Nodes/RPGGraphNodeKnot.h"
+#include "RPGGraphSchema.h"
 #include "Nodes/RPGGraphNodeBase.h"
 #include "Styling/AppStyle.h"
 
@@ -186,4 +187,16 @@ const FSlateBrush* SRPGNodeKnotPin::GetKnotPinBrush() const
     return NodeKnot->HasAnyConnections()
         ? FAppStyle::GetBrush(TEXT("Graph.Pin.Connected_VarA"))
         : FAppStyle::GetBrush(TEXT("Graph.Pin.Disconnected_VarA"));
+}
+
+bool URPGGraphNodeKnot::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
+{
+    const auto* RPGSchema = Cast<URPGGraphSchema>(Schema);
+    return RPGSchema && RPGSchema->SupportsNodeClass(GetClass());
+}
+
+void URPGGraphNodeKnot::PostPasteNode()
+{
+    Super::PostPasteNode();
+    for (UEdGraphPin* Pin : Pins) { if (Pin) { Pin->PinId = FGuid::NewGuid(); } }
 }

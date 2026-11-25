@@ -72,21 +72,43 @@ bool FRPGIdReferenceMigrationWorkflowPreviewTest::RunTest(const FString& Paramet
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdReferenceMigrationWorkflowRoutingTest,
-	"IronicRPG.RPGId.SaveMigration.ReferenceWorkflow.NonReleaseChangeFallsBackToClaim",
+	"IronicRPG.RPGId.SaveMigration.ReferenceWorkflow.DevelopmentRenameIsActionable",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 
 bool FRPGIdReferenceMigrationWorkflowRoutingTest::RunTest(const FString& Parameters)
 {
 	TSharedRef<FWorkflowBackend> Backend = MakeShared<FWorkflowBackend>();
-	Backend->Plan.Issues.Add({ ERPGIdReferenceMigrationIssueCode::OldIdNotCurrentRelease,
-		TEXT("The old Id is not current."), FString(), FString() });
+	Backend->Plan.Mode = ERPGIdReferenceMigrationMode::DevelopmentRename;
 	FRPGIdReferenceMigrationWorkflow Workflow(Backend);
 	const FRPGIdReferenceMigrationWorkflowResult Result = Workflow.Preview(
 		{Backend->Plan.OldId, Backend->Plan.NewId, Backend->Plan.ExpectedOwner});
 
-	TestEqual(TEXT("Non-release Id is not a migration workflow"), Result.Code,
-		ERPGIdReferenceMigrationWorkflowCode::NotApplicable);
-	TestFalse(TEXT("Non-release Id cannot apply as migration"), Result.CanApply());
+	TestEqual(TEXT("Complete development rename is ready"), Result.Code, ERPGIdReferenceMigrationWorkflowCode::Ready);
+	TestTrue(TEXT("Development rename can apply"), Result.CanApply());
+	TestEqual(TEXT("Development action is named Rename"), Result.ApplyLabel().ToString(), FString(TEXT("Apply Rename")));
+	TestTrue(TEXT("Confirmation states player-save scope"),
+		Result.ConfirmationText().ToString().Contains(TEXT("does not migrate existing player saves")));
+	TestTrue(TEXT("Confirmation discloses config writes"),
+		Result.ConfirmationText().ToString().Contains(TEXT("config references are written during Apply")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRPGIdReferenceMigrationWorkflowExcludedOwnerTest,
+	"IronicRPG.RPGId.SaveMigration.ReferenceWorkflow.ExcludedOwnersFallBackAndReservedIdsStayBlocked",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGIdReferenceMigrationWorkflowExcludedOwnerTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<FWorkflowBackend> Backend = MakeShared<FWorkflowBackend>();
+	Backend->Plan.Mode = ERPGIdReferenceMigrationMode::DevelopmentRename;
+	Backend->Plan.Issues.Add({ERPGIdReferenceMigrationIssueCode::UnsupportedOwner, TEXT("Use GameZone coordinator."), {}, {}});
+	FRPGIdReferenceMigrationWorkflow Workflow(Backend);
+	const FRPGIdReferenceMigrationRequest Request{Backend->Plan.OldId, Backend->Plan.NewId, Backend->Plan.ExpectedOwner};
+	TestFalse(TEXT("Excluded owner keeps its dedicated workflow"), Workflow.Preview(Request).IsApplicable());
+	Backend->Plan.Issues = {{ERPGIdReferenceMigrationIssueCode::OldIdReserved, TEXT("Prepared Id."), {}, {}}};
+	const auto Reserved = Workflow.Preview(Request);
+	TestEqual(TEXT("Reserved source is visibly blocked"), Reserved.Code, ERPGIdReferenceMigrationWorkflowCode::Blocked);
+	TestFalse(TEXT("Reserved source cannot apply"), Reserved.CanApply());
 	return true;
 }
 

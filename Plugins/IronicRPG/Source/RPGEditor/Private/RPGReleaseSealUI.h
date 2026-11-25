@@ -1,8 +1,12 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #pragma once
+
+#include "CoreMinimal.h"
+
+class SWidget;
+
 class FRPGReleaseSealUI
 {
 public:
-	static void Register();
-	static void Unregister();
+	static TSharedRef<SWidget> CreateContent();
 };

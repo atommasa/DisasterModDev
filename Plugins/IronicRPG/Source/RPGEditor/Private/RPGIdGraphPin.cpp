@@ -2,18 +2,24 @@
 
 
 #include "RPGIdGraphPin.h"
+#include "RPGIdBlueprintAssetType.h"
 #include "SRPGIdAssetPicker.h"
 
 #include "Assets/RPGPrimaryAsset.h"
 #include "Assets/RPGAssetManager.h"
 
+#include "DetailLayoutBuilder.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraph/EdGraphSchema.h"
 #include "PropertyCustomizationHelpers.h"
 #include "ScopedTransaction.h"
 
 #include "K2Node_CallFunction.h"
+#include "K2Node_FunctionEntry.h"
+#include "K2Node_StructOperation.h"
 #include "K2Node_Variable.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "RPGIdGraphPin"
 
@@ -24,8 +30,7 @@ TSharedPtr<SGraphPin> FRPGIdGraphPinFactory::CreatePin(UEdGraphPin* InPin) const
 		return nullptr;
 	}
 
-	if (InPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Struct &&
-		InPin->PinType.PinSubCategoryObject == FRPGId::StaticStruct())
+	if (RPGIdBlueprintAssetType::IsSingleRPGId(InPin->PinType))
 	{
 		return SNew(SRPGIdGraphPin, InPin);
 	}
@@ -35,51 +40,53 @@ TSharedPtr<SGraphPin> FRPGIdGraphPinFactory::CreatePin(UEdGraphPin* InPin) const
 
 void SRPGIdGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj)
 {
-	SGraphPin::Construct(SGraphPin::FArguments(), InGraphPinObj);
-
 	IdPin = InGraphPinObj;
-
-	InitLimitedType();
-	UpdatePropertyEntryBox();
+	SGraphPin::Construct(SGraphPin::FArguments(), InGraphPinObj);
 }
 
 TSharedRef<SWidget> SRPGIdGraphPin::GetDefaultValueWidget()
 {
-	return CreatePropertyEntryBox();
+	const TSharedRef<SWidget> DefaultValue = CreatePropertyEntryBox();
+	UK2Node_FunctionEntry* Entry = IdPin && bOnlyShowDefaultValue ? Cast<UK2Node_FunctionEntry>(IdPin->GetOwningNodeUnchecked()) : nullptr;
+	if (!Entry || !Entry->IsEditable() || IdPin->Direction != EGPD_Output)
+	{
+		return DefaultValue;
+	}
+
+	return SNew(SVerticalBox)
+		+ SVerticalBox::Slot().AutoHeight()
+		[
+			DefaultValue
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3, 0, 0)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0, 0, 6, 0)
+			[
+				SNew(STextBlock).Font(IDetailLayoutBuilder::GetDetailFont()).Text(LOCTEXT("InputAssetType", "Asset Type"))
+			]
+			+ SHorizontalBox::Slot().FillWidth(1)
+			[
+				RPGIdBlueprintAssetType::CreateInputTypeSelector(*Entry, IdPin->PinName, GetDefaultValueIsEditable())
+			]
+		];
 }
 
 TSharedRef<SWidget> SRPGIdGraphPin::CreatePropertyEntryBox()
 {
-	SAssignNew(PropertyEntryBox, SRPGIdAssetPicker)
-		.LimitedType(LimitedType)
-		.ObjectPath_Raw(this, &SRPGIdGraphPin::GetObjectPath)
-		.OnObjectChanged(this, &SRPGIdGraphPin::UpdatePinValue)
-		.OnShouldFilterAsset_Lambda([this](const FAssetData& AssetData)
-			{
-				if (LimitedType != NAME_None)
-				{
-					const FPrimaryAssetId FoundId = AssetData.GetPrimaryAssetId();
-					if (!FoundId.IsValid() || FoundId.PrimaryAssetType.GetName() != LimitedType)
-					{
-						return true;
-					}
-				}
-
-				return false;
-			});
-
 	return SNew(SBox)
-		.Visibility_Lambda([this]()
+		.Visibility_Lambda([WeakThis = TWeakPtr<SRPGIdGraphPin>(SharedThis(this))]()
 			{
-				if (!IdPin)
-				{
-					return EVisibility::Collapsed;
-				}
-
-				return !IdPin->HasAnyConnections() ? EVisibility::Visible : EVisibility::Collapsed;
+				const TSharedPtr<SRPGIdGraphPin> Widget = WeakThis.Pin();
+				const UEdGraphPin* Pin = Widget ? Widget->IdPin : nullptr;
+				return Pin && (!Pin->HasAnyConnections() || Pin->GetOwningNode()->IsA<UK2Node_FunctionEntry>())
+					? EVisibility::Visible : EVisibility::Collapsed;
 			})
 		[
-			PropertyEntryBox.ToSharedRef()
+			SNew(SRPGIdAssetPicker)
+			.LimitedType(this, &SRPGIdGraphPin::GetLimitedType)
+			.ObjectPath(this, &SRPGIdGraphPin::GetObjectPath)
+			.OnObjectChanged(this, &SRPGIdGraphPin::UpdatePinValue)
 		];
 }
 
@@ -138,7 +145,6 @@ void SRPGIdGraphPin::SetCurrentRPGId(const FRPGId& NewValue)
 		Schema->TrySetDefaultValue(*GraphPinObj, ExportedText);
 	}
 
-	UpdatePropertyEntryBox();
 }
 
 void SRPGIdGraphPin::UpdatePinValue(const FAssetData& SelectedAsset)
@@ -151,6 +157,11 @@ void SRPGIdGraphPin::UpdatePinValue(const FAssetData& SelectedAsset)
 
 		if (AssetId.IsValid())
 		{
+			const FName LimitedType = GetLimitedType();
+			if (!LimitedType.IsNone() && AssetId.PrimaryAssetType.GetName() != LimitedType)
+			{
+				return;
+			}
 			NewValue.Id = AssetId.PrimaryAssetName;
 			SetCurrentRPGId(NewValue);
 			return;
@@ -161,86 +172,12 @@ void SRPGIdGraphPin::UpdatePinValue(const FAssetData& SelectedAsset)
 	SetCurrentRPGId(NewValue);
 }
 
-void SRPGIdGraphPin::UpdatePropertyEntryBox()
-{
-	const FRPGId RPGId = GetCurrentRPGId();
-
-	if (!RPGId.IsValid())
-	{
-		Asset.Reset();
-
-		if (PropertyEntryBox.IsValid())
-		{
-			PropertyEntryBox->Invalidate(EInvalidateWidgetReason::Layout);
-		}
-
-		return;
-	}
-
-	const FName IdType = RPGId.GetIdType();
-
-	if (IdType != LimitedType && LimitedType != NAME_None)
-	{
-		Asset.Reset();
-
-		FRPGId NewValue = RPGId;
-		NewValue.Id = ID_None;
-		SetCurrentRPGId(NewValue);
-
-		if (PropertyEntryBox.IsValid())
-		{
-			PropertyEntryBox->Invalidate(EInvalidateWidgetReason::Layout);
-		}
-
-		return;
-	}
-
-	const FPrimaryAssetId AssetId(
-		FName(*RPGId.GetIdTypeString()),
-		RPGId.Id
-	);
-
-	TWeakPtr<SRPGIdAssetPicker> WeakEntryBox = PropertyEntryBox;
-	TWeakObjectPtr<URPGPrimaryAsset>* WeakAssetRef = &Asset;
-
-	URPGAssetManager::Get().LoadPrimaryAsset(
-		AssetId,
-		{},
-		FStreamableDelegate::CreateLambda([WeakEntryBox, WeakAssetRef, AssetId]()
-			{
-				TSharedPtr<SRPGIdAssetPicker> EntryBoxPinned = WeakEntryBox.Pin();
-				if (!EntryBoxPinned.IsValid())
-				{
-					return;
-				}
-
-				URPGPrimaryAsset* LoadedAsset =
-					Cast<URPGPrimaryAsset>(
-						URPGAssetManager::Get().GetPrimaryAssetObject(AssetId)
-					);
-
-				if (LoadedAsset)
-				{
-					*WeakAssetRef = LoadedAsset;
-				}
-				else
-				{
-					WeakAssetRef->Reset();
-				}
-
-				EntryBoxPinned->Invalidate(EInvalidateWidgetReason::Layout);
-			})
-	);
-}
-
 FString SRPGIdGraphPin::GetObjectPath() const
 {
-	if (Asset.IsValid())
-	{
-		return Asset->GetPathName();
-	}
-
-	return TEXT("");
+	const FRPGId Id = GetCurrentRPGId();
+	FAssetData AssetData;
+	return Id.IsValid() && URPGAssetManager::Get().GetPrimaryAssetData(FPrimaryAssetId(Id.GetIdType(), Id.Id), AssetData)
+		? AssetData.GetSoftObjectPath().ToString() : FString();
 }
 
 static FProperty* TryFindPropertyForPin(const UEdGraphPin* Pin)
@@ -263,11 +200,14 @@ static FProperty* TryFindPropertyForPin(const UEdGraphPin* Pin)
 		{
 			if (FStructProperty* StructProperty = CastField<FStructProperty>(ParentProperty))
 			{
-				FString PinName = Pin->PinName.ToString();
-				PinName.Split(TEXT("_"), nullptr, &PinName);
-				return StructProperty->Struct->FindPropertyByName(FName(PinName));
+				FString MemberName = Pin->PinName.ToString();
+				if (MemberName.RemoveFromStart(ParentPin->PinName.ToString() + TEXT("_")))
+				{
+					return StructProperty->Struct->FindPropertyByName(FName(MemberName));
+				}
 			}
 		}
+		return nullptr;
 	}
 
 	if (const UK2Node_CallFunction* CallFunctionNode = Cast<UK2Node_CallFunction>(Node))
@@ -278,6 +218,11 @@ static FProperty* TryFindPropertyForPin(const UEdGraphPin* Pin)
 		}
 	}
 
+	if (const UK2Node_StructOperation* Operation = Cast<UK2Node_StructOperation>(Node))
+	{
+		return Operation->StructType ? Operation->StructType->FindPropertyByName(Pin->PinName) : nullptr;
+	}
+
 	if (const UK2Node_Variable* VariableNode = Cast<UK2Node_Variable>(Node))
 	{
 		return VariableNode->GetPropertyForVariable();
@@ -286,20 +231,31 @@ static FProperty* TryFindPropertyForPin(const UEdGraphPin* Pin)
 	return nullptr;
 }
 
-void SRPGIdGraphPin::InitLimitedType()
+FName SRPGIdGraphPin::GetLimitedType() const
 {
-	LimitedType = NAME_None;
-
-	FProperty* Property = TryFindPropertyForPin(GraphPinObj);
-	if (!Property)
+	const FProperty* Property = TryFindPropertyForPin(IdPin);
+	if (Property && Property->HasMetaData(ID_TYPE_TAG))
 	{
-		return;
+		return FName(Property->GetMetaData(ID_TYPE_TAG));
 	}
-
-	if (Property->HasMetaData(ID_TYPE_TAG))
+	if (!IdPin)
 	{
-		const FString TypeNameStr = Property->GetMetaData(ID_TYPE_TAG);
-		LimitedType = FName(*TypeNameStr);
-		return;
+		return NAME_None;
 	}
+	const UEdGraphNode* Node = IdPin->GetOwningNode();
+	if (const UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+	{
+		return RPGIdBlueprintAssetType::GetInputType(*Entry, IdPin->PinName);
+	}
+	if (const UK2Node_CallFunction* Call = Cast<UK2Node_CallFunction>(Node))
+	{
+		if (!IdPin->ParentPin && IdPin->Direction == EGPD_Input)
+		{
+			if (const UFunction* Function = Call->GetTargetFunction())
+			{
+				return RPGIdBlueprintAssetType::GetInputType(*Function, IdPin->PinName);
+			}
+		}
+	}
+	return NAME_None;
 }

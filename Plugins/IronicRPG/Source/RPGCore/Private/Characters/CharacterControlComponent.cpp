@@ -9,6 +9,7 @@
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputComponent.h"
+#include "EnhancedPlayerInput.h"
 
 #include "Camera/RPGSpringArmComponent.h"
 
@@ -50,6 +51,7 @@ void UCharacterControlComponent::BeginPlay()
 		{
 			InputComponent->BindAction(MoveAction, ETriggerEvent::Triggered, this, &UCharacterControlComponent::Move);
 			InputComponent->BindAction(MoveAction, ETriggerEvent::Completed, this, &UCharacterControlComponent::EndMove);
+			InputComponent->BindAction(MoveAction, ETriggerEvent::Canceled, this, &UCharacterControlComponent::EndMove);
 		}
 		if (JumpAction)
 		{
@@ -113,12 +115,7 @@ void UCharacterControlComponent::Move_Implementation(const FInputActionValue& Va
 
 	FVector2D MovementVector = Value.Get<FVector2D>();
 
-	const FRotator Rotation = Controller->GetControlRotation();
-	const FRotator YawRotation(0.0f, Rotation.Yaw, 0.0f);
-
-	const FVector ForwardDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
-	const FVector RightDirection = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
-	const FVector MoveDirection = (ForwardDirection * MovementVector.Y) + (RightDirection * MovementVector.X);
+	const FVector MoveDirection = MoveInputToWorld(MovementVector, Controller->GetControlRotation());
 
 	CharacterMovement->CharacterMove(MoveDirection, MovementVector.Length());
 }
@@ -161,4 +158,24 @@ void UCharacterControlComponent::OnControlledCharacterChanged(const ABaseCharact
 
 	// Recover contexts' availability
 	EnableAllInputs();
+}
+
+FVector UCharacterControlComponent::MoveInputToWorld(FVector2D Input, const FRotator& ControlRotation)
+{
+	if (Input.ContainsNaN() || ControlRotation.ContainsNaN()) { return FVector::ZeroVector; }
+	const FRotationMatrix Basis(FRotator(0.0f, ControlRotation.Yaw, 0.0f));
+	return Basis.GetUnitAxis(EAxis::X) * Input.Y + Basis.GetUnitAxis(EAxis::Y) * Input.X;
+}
+
+FVector UCharacterControlComponent::GetMoveIntentDirection(float DeadZone) const
+{
+	if (!Controller || !Controller->IsLocalController() || !ControlledCharacter || ControlledCharacter != Controller->GetPawn()
+		|| !MoveAction || !InputSubsystem || !InputMappingContext
+		|| !InputSubsystem->HasMappingContext(InputMappingContext)
+		|| (static_cast<uint8>(Controller->GetControlMode()) & static_cast<uint8>(ERPGControlMode::Gameplay)) == 0) { return FVector::ZeroVector; }
+	const auto* Input = Cast<UEnhancedPlayerInput>(Controller->PlayerInput);
+	if (!Input || MoveAction->ValueType != EInputActionValueType::Axis2D) { return FVector::ZeroVector; }
+	const FVector2D Value = Input->GetActionValue(MoveAction).Get<FVector2D>();
+	if (Value.ContainsNaN() || Value.Size() <= DeadZone) { return FVector::ZeroVector; }
+	return MoveInputToWorld(Value, Controller->GetControlRotation()).GetSafeNormal();
 }

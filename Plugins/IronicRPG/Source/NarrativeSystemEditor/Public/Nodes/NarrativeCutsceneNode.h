@@ -37,8 +37,6 @@ public:
 		GraphNode = InNode;
 		SetCursor(EMouseCursor::CardinalCross);
 
-		TitleColor = FColor::Emerald;
-
 		UpdateGraphNode();
 	}
 

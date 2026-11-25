@@ -51,6 +51,8 @@ class URPGSaveGameMigrationTestProvider : public UGameInstanceSubsystem, public 
 	GENERATED_BODY()
 
 public:
+	// Fixtures are explicitly created by tests and must never join a normal GameInstance.
+	virtual bool ShouldCreateSubsystem(UObject* Outer) const override { return false; }
 	virtual FName GetSaveModuleType() const override { return TEXT("MigrationTest"); }
 	virtual void SaveDataTo(FInstancedStruct& SaveData) override {}
 	virtual void LoadDataFrom(const FInstancedStruct& SaveData) override { ++LoadCallCount; }
@@ -67,11 +69,15 @@ class URPGSaveGameMigrationTestSubsystem : public USaveGameSubsystem
 	GENERATED_BODY()
 
 public:
+	// Keep the production save subsystem as the only automatically created save coordinator.
+	virtual bool ShouldCreateSubsystem(UObject* Outer) const override { return false; }
+
 	void DispatchLoadedSaveForTest(URPGSaveGame& SaveGame)
 	{
 		OnGameLoaded(TEXT("TestSlot"), 0, &SaveGame);
 	}
 
 protected:
+	virtual void UpdateMetaData(const FString& SlotName) override {}
 	virtual void UpdatePlayTimeBySlot(const FString& SlotName) override {}
 };

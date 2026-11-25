@@ -19,7 +19,7 @@ bool FRPGGraphTerminationValidator::Validate(UEdGraph* InGraph, UEdGraphNode* St
 
     if (!InGraph || !StartNode)
     {
-        MessageLog.Error(TEXT("Dialogue graph validation failed: invalid graph or start node."));
+        MessageLog.Error(TEXT("Graph validation failed: invalid graph or start node."));
         return false;
     }
 
@@ -27,7 +27,7 @@ bool FRPGGraphTerminationValidator::Validate(UEdGraph* InGraph, UEdGraphNode* St
 
     if (ReachableNodes.IsEmpty())
     {
-        MessageLog.Error(TEXT("Dialogue graph validation failed: no reachable nodes."));
+        MessageLog.Error(TEXT("Graph validation failed: no reachable nodes."));
         return false;
     }
 
@@ -240,7 +240,7 @@ bool FRPGGraphTerminationValidator::HandleCycleComponent(const TSet<UEdGraphNode
     {
         MessageLog.Error(
             *FString::Printf(
-                TEXT("Dialogue graph contains a possible infinite loop: %s"),
+                TEXT("Graph contains a possible infinite loop: %s"),
                 *ComponentText
             )
         );

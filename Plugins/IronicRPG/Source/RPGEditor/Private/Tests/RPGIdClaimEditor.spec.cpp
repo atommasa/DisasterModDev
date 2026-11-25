@@ -16,6 +16,7 @@
 #include "Assets/RPGAssetManager.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Characters/CharacterAsset.h"
+#include "Characters/CharacterAppearanceAsset.h"
 #include "Characters/CharacterDataTypes.h"
 #include "Editor.h"
 #include "HAL/IConsoleManager.h"
@@ -363,7 +364,8 @@ bool FClaimReferencedMutationTest::RunTest(const FString& Parameters)
 	for (const FRPGId& Candidate : { FRPGId(TEXT("a1234")), FRPGId() })
 	{
 		const FRPGIdClaimResult Check = FRPGIdClaimEditor::Preview(Fixture.Request(Candidate));
-		TestEqual(TEXT("Change/Clear blocked"), Check.Code, ERPGIdClaimResult::ReferencesUnsupported);
+		TestEqual(*FString::Printf(TEXT("Change/Clear blocked: %s"), *Check.Message.ToString()),
+			Check.Code, ERPGIdClaimResult::ReferencesUnsupported);
 		TestTrue(TEXT("Typed scope is reported"), Check.Context.ToString().Contains(TEXT("native RPGPrimaryAsset")));
 		TestTrue(TEXT("Stored reference is explicit"), Check.Context.ToString().Contains(TEXT("DefaultData.EquippedAbilities")));
 		TestTrue(TEXT("Old saves are outside the guarantee"), Check.Context.ToString().Contains(TEXT("outside")));
@@ -737,7 +739,7 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FClaimNativeTypesTest, "IronicRPG.RPGId.Claim.F
 bool FClaimNativeTypesTest::RunTest(const FString& Parameters)
 {
 	for (UClass* Class : { UItemAsset::StaticClass(), UCharacterAsset::StaticClass(), UAbilityAsset::StaticClass(),
-		UMapMarkerTypeAsset::StaticClass() })
+		UMapMarkerTypeAsset::StaticClass(), UCharacterAppearanceAsset::StaticClass() })
 	{
 		FClaimFixture Fixture(Class);
 		const FRPGId Candidate = FreeId(Fixture);
@@ -753,7 +755,8 @@ bool FClaimNativeTypesTest::RunTest(const FString& Parameters)
 		const FRPGIdClaimResult Suggestion = FRPGIdClaimEditor::Suggest(Fixture.Request(Candidate));
 		if (!TestEqual(TEXT("Existing owner can request a new candidate"), Suggestion.Code, ERPGIdClaimResult::Success)) { return false; }
 		const FRPGIdClaimResult ChangePreview = FRPGIdClaimEditor::Preview(Fixture.Request(Suggestion.SuggestedId));
-		TestEqual(TEXT("Zero-reference Change previews successfully"), ChangePreview.Code, ERPGIdClaimResult::Success);
+		TestEqual(*FString::Printf(TEXT("Zero-reference Change: %s"), *ChangePreview.Message.ToString()),
+			ChangePreview.Code, ERPGIdClaimResult::Success);
 		TestTrue(TEXT("Change preview names Pending Save"), ChangePreview.Message.ToString().Contains(TEXT("Pending Save")));
 		TestEqual(TEXT("Zero-reference Change applies"), FRPGIdClaimEditor::Execute(Fixture.Request(Suggestion.SuggestedId)).Code,
 			ERPGIdClaimResult::Success);

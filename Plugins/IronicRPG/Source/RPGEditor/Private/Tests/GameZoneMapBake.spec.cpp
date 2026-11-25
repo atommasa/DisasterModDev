@@ -114,7 +114,7 @@ bool FGameZoneMapBakeAtomicCommitTest::RunTest(const FString& Parameters)
         ZoneAsset->GetBakedSheetMappings()[0].WorldSize,
         FVector2D(1000.0, 500.0));
     TestTrue(TEXT("A successful Bake creates a revision"), ZoneAsset->GetMapBakeRevision().IsValid());
-    TestEqual(TEXT("A successful Bake records the current schema version"), ZoneAsset->GetMapDataSchemaVersion(), 2);
+    TestEqual(TEXT("A successful Bake records the current schema version"), ZoneAsset->GetMapDataSchemaVersion(), 3);
 
     const FGuid SuccessfulRevision = ZoneAsset->GetMapBakeRevision();
     const FGameZoneMapSheetMapping SuccessfulMapping = ZoneAsset->GetBakedSheetMappings()[0];
@@ -455,6 +455,7 @@ bool FGameZoneMapBakeTextIdentityTest::RunTest(const FString& Parameters)
     GetPropertyValue<bool>(*Point, TEXT("bBakeMarker")) = true;
     FGameZonePointData& PointData = GetPropertyValue<FGameZonePointData>(*Point, TEXT("PointData"));
     PointData.MarkerTypeId = FRPGId(TEXT("mm.TextIdentity"));
+    PointData.bUseOwnerRotation = true;
     PointData.DisplayName = FText::ChangeKey(
         FTextKey(TEXT("LevelPackageNamespace")),
         FTextKey(TEXT("LevelPackageKey")),
@@ -474,6 +475,8 @@ bool FGameZoneMapBakeTextIdentityTest::RunTest(const FString& Parameters)
         return false;
     }
 
+    TestTrue(TEXT("The Baked Point preserves its owner-rotation opt-in"), BakedPoint->bUseOwnerRotation);
+
     BakedPoint->DisplayName = FText::ChangeKey(
         FTextKey(TEXT("AssetPackageNamespace")),
         FTextKey(TEXT("AssetPackageKey")),
@@ -483,6 +486,12 @@ bool FGameZoneMapBakeTextIdentityTest::RunTest(const FString& Parameters)
     TestTrue(
         TEXT("A package-specific localization identity change preserves the Bake snapshot"),
         Audit.bSnapshotMatches);
+
+    PointData.bUseOwnerRotation = false;
+    TestFalse(
+        TEXT("Changing the owner-rotation opt-in invalidates the Bake snapshot"),
+        ZoneAsset->AuditMapDataForPIE().bSnapshotMatches);
+    PointData.bUseOwnerRotation = true;
 
     PointData.DisplayName = FText::ChangeKey(
         FTextKey(TEXT("LevelPackageNamespace")),

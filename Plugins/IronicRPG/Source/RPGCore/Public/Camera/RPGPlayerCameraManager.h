@@ -18,6 +18,13 @@ protected:
     virtual void UpdateCamera(float DeltaTime) override;
 
 public:
+    virtual void SetViewTarget(AActor* NewViewTarget, FViewTargetTransitionParams TransitionParams = FViewTargetTransitionParams()) override;
+    uint64 AcquireCameraControl(UObject* Requester);
+    bool OwnsCameraControl(const UObject* Requester, uint64 Token) const;
+    bool SetControlledViewTarget(UObject* Requester, uint64 Token, AActor* Target, FViewTargetTransitionParams Params);
+    void ReleaseCameraControl(const UObject* Requester, uint64 Token);
+
+public:
     using FPathFunction = TFunction<FVector(FVector, FVector, FVector, float)>;
     using FOnFinished = TFunction<void(FVector, FRotator)>;
 
@@ -31,6 +38,10 @@ public:
 
 private:
     void CaculateDesiredEndPosition();
+
+private:
+    TWeakObjectPtr<UObject> CameraControlOwner;
+    uint64 CameraControlRevision = 0;
 
 private:
     bool bTransitionActive = false;

@@ -8,6 +8,7 @@
 void URPGMapMarkerWidget::ApplyMarkerView(const FWorldMapMarkerView& View)
 {
     MarkerView = View;
+    SetRenderTransformAngle(MarkerView.bUsePointRotation ? MarkerView.MarkerRotationDegrees : 0.0f);
     SetVisibility(ESlateVisibility::Visible);
     OnMarkerViewChanged(MarkerView);
 }
@@ -15,6 +16,7 @@ void URPGMapMarkerWidget::ApplyMarkerView(const FWorldMapMarkerView& View)
 void URPGMapMarkerWidget::ReleaseMarker()
 {
     MarkerView = {};
+    SetRenderTransformAngle(0.0f);
     SetVisibility(ESlateVisibility::Collapsed);
     OnMarkerReleased();
 }

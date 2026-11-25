@@ -48,10 +48,17 @@ public:
 
 	virtual FName GetAssetType() const { return NAME_None; }
 	virtual FName GetAssetIdPrefix() const { return NAME_None; }
+	// Blueprint definitions opt in explicitly; native DataAsset types retain their existing behavior.
+	virtual bool UsesBlueprintAssets() const { return false; }
+	virtual UClass* GetAssetTypeClass() const { return GetClass(); }
+	static URPGPrimaryAsset* ResolveDefinition(UObject* Object);
+	UObject* GetAssetOwner() const;
 
 #if WITH_EDITOR
 public:
 	FOnRPGAssetModified OnRPGAssetModified;
+public:
+	virtual void SynchronizeAssetIdentity() {}
 #endif // WITH_EDITOR
 
 protected:

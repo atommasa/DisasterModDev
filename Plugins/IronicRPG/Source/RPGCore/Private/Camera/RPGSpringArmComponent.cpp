@@ -2,6 +2,7 @@
 
 
 #include "Camera/RPGSpringArmComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 
 void URPGSpringArmComponent::UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime)
@@ -61,5 +62,16 @@ void URPGSpringArmComponent::UpdateDesiredArmLocation(bool bDoTrace, bool bDoLoc
 void URPGSpringArmComponent::CameraZoom(float Scale)
 {
     TargetArmLength = FMath::Clamp(TargetArmLength + Scale * ZoomRate, MinZoomLength, MaxZoomLength);
+}
+
+void URPGSpringArmComponent::ResetGameplayCamera(APlayerController& Controller)
+{
+	const auto* Defaults = CastChecked<URPGSpringArmComponent>(GetArchetype());
+	const FRotator Offset = Defaults->GetRelativeRotation();
+	const double PawnYaw = GetOwner()->GetActorRotation().Yaw;
+	Controller.SetControlRotation(FRotator(Offset.Pitch, PawnYaw + Offset.Yaw, Offset.Roll).GetNormalized());
+	TargetArmLength = Defaults->TargetArmLength;
+	CurrentEndLocation = FVector::ZeroVector;
+	UpdateDesiredArmLocation(bDoCollisionTest, false, false, 0.0f);
 }
 

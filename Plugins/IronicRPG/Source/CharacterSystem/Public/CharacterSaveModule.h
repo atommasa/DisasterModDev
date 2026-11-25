@@ -8,6 +8,18 @@
 #include "CharacterSaveModule.generated.h"
 
 USTRUCT(BlueprintType)
+struct CHARACTERSYSTEM_API FCharacterRosterState
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, SaveGame)
+	bool bUnlocked = false;
+
+	UPROPERTY(BlueprintReadOnly, SaveGame)
+	bool bTemporarilyAway = false;
+};
+
+USTRUCT(BlueprintType)
 struct CHARACTERSYSTEM_API FCharacterSaveModule
 {
 	GENERATED_BODY()
@@ -20,4 +32,10 @@ struct CHARACTERSYSTEM_API FCharacterSaveModule
 
     UPROPERTY(SaveGame)
     TArray<FRPGId> PartyMembers;
+
+	UPROPERTY(SaveGame)
+	TMap<FRPGId, FCharacterRosterState> Roster;
+
+	UPROPERTY(SaveGame)
+	TSet<FRPGId> RequiredPartyMembers;
 };

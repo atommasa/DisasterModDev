@@ -14,9 +14,13 @@ class NARRATIVESYSTEMEDITOR_API UNarrativeStartGraphNode : public UNarrativeGrap
 {
 	GENERATED_BODY()
 
+public:
+	virtual void PostLoad() override;
+
 public: // UEdGraphNode interface
-	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override { return FText::FromString("Start Node"); }
+	virtual FText GetNodeTitle(ENodeTitleType::Type TitleType) const override { return NSLOCTEXT("NarrativeEditor", "DefaultStartTitle", "Default Start"); }
 	virtual bool CanUserDeleteNode() const override { return false; }
+	virtual bool CanDuplicateNode() const override { return false; }
 	virtual TSharedPtr<SGraphNode> CreateVisualWidget() override;
 	virtual void AllocateDefaultPins() override;
 
@@ -35,8 +39,6 @@ public:
 	{
 		GraphNode = InNode;
 		SetCursor(EMouseCursor::CardinalCross);
-
-		TitleColor = FColor::Red;
 
 		UpdateGraphNode();
 	}

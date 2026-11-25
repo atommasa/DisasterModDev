@@ -4,7 +4,7 @@
 #include "PartyFollow/BTTask_FindFollowLocation.h"
 #include "BehaviorTree/BlackboardComponent.h"
 #include "AIController.h"
-#include "PartyFollow/PartyFollowComponent.h"
+#include "PartyFollow/PartyCollaborationComponent.h"
 
 UBTTask_FindFollowLocation::UBTTask_FindFollowLocation(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -27,11 +27,11 @@ EBTNodeResult::Type UBTTask_FindFollowLocation::ExecuteTask(UBehaviorTreeCompone
 		return EBTNodeResult::Failed;
 	}
 
-	if (UPartyFollowComponent* FollowComp = OwnerPawn->FindComponentByClass<UPartyFollowComponent>())
+	if (UPartyCollaborationComponent* FollowComp = OwnerPawn->FindComponentByClass<UPartyCollaborationComponent>())
 	{
 		FPartyFollowTarget FollowTarget;
 		
-		if (FollowComp->GetFollowTarget(FollowTarget))
+		if (FollowComp->GetFollowTarget(FollowTarget) && FollowTarget.Mode != EPartyFollowTargetMode::RetryNavigation)
 		{
 			UBlackboardComponent* Blackboard = OwnerComp.GetBlackboardComponent();
 			if (!Blackboard)

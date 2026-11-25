@@ -18,7 +18,22 @@ FText UNarrativeDialogueNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 		return FText::FromString(TEXT("Unknown Speaker"));
 	}
 
-	FString SpeakerName = DialogueNodeInfo->SpeakerName.ToString();
+	const UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(this);
+	const UDialogue* Definition = Blueprint && Blueprint->GeneratedClass ? Cast<UDialogue>(Blueprint->GeneratedClass->GetDefaultObject()) : nullptr;
+	FString SpeakerName = DialogueNodeInfo->GetSpeakerDisplayName(Definition).ToString();
+	if (SpeakerName.IsEmpty()) { SpeakerName = TEXT("None"); }
+	const FGuid SpeakerGuid = DialogueNodeInfo->SpeakerGuid;
+	if (!SpeakerGuid.IsValid() && !DialogueNodeInfo->SpeakerName.IsEmpty())
+	{
+		SpeakerName += TEXT(" [Unresolved Speaker]");
+	}
+	else if (SpeakerGuid.IsValid() && Definition && !Definition->Speakers.ContainsByPredicate([SpeakerGuid](const FSpeakerData& Data)
+	{
+		return Data.SpeakerGuid == SpeakerGuid;
+	}))
+	{
+		SpeakerName += TEXT(" [Missing Speaker]");
+	}
 
 	if (!DialogueNodeInfo->OverriddenName.IsEmpty())
 	{
@@ -26,6 +41,27 @@ FText UNarrativeDialogueNode::GetNodeTitle(ENodeTitleType::Type TitleType) const
 	}
 
 	return FText::FromString(TEXT("Speaker : ") + SpeakerName);
+}
+
+bool UNarrativeDialogueNode::SetSpeaker(FGuid SpeakerGuid)
+{
+	UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(this);
+	const UDialogue* Definition = Blueprint && Blueprint->GeneratedClass ? Cast<UDialogue>(Blueprint->GeneratedClass->GetDefaultObject()) : nullptr;
+	UNarrativeDialogueNodeInfo* Info = GetNodeInfoAs<UNarrativeDialogueNodeInfo>();
+	if (!Definition || !Info) { return false; }
+	const FSpeakerData* Speaker = Definition->Speakers.FindByPredicate([SpeakerGuid](const FSpeakerData& Data)
+	{
+		return Data.SpeakerGuid == SpeakerGuid;
+	});
+	if (SpeakerGuid.IsValid() && !Speaker) { return false; }
+	const FScopedTransaction Transaction(NSLOCTEXT("Narrative", "ChangeNodeSpeaker", "Change Node Speaker"));
+	Modify();
+	Info->Modify();
+	Info->SpeakerGuid = SpeakerGuid;
+	Info->SpeakerName = Speaker ? Speaker->GetSpeakerDisplayName() : FText::GetEmpty();
+	FBlueprintEditorUtils::MarkBlueprintAsModified(Blueprint);
+	GetGraph()->NotifyNodeChanged(this);
+	return true;
 }
 
 void UNarrativeDialogueNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeContextMenuContext* Context) const
@@ -52,7 +88,8 @@ void UNarrativeDialogueNode::AllocateDefaultPins()
 
 FText UNarrativeDialogueNode::CreateCallableBindingComment() const
 {
-	return FText::FromString(TEXT("This event will be called when the NarrativeDialogueNode starts / finishes"));
+	return FText::FromString(TEXT("Starts before the optional line and animation. Commits when the line advances, or immediately without a line. ")
+		TEXT("Finishes after the line and any waiting animation complete."));
 }
 
 void UNarrativeDialogueNode::CreateCallableBindingParameterPins(UK2Node_EditablePinBase* InNode)
@@ -76,7 +113,7 @@ TSharedRef<SWidget> SNarrativeDialogueNode::CreateNodeTitleWidget()
 {
 	return SNew(SBorder)
 		.BorderImage(FAppStyle::GetBrush("Graph.Node.TitleBackground"))
-		.BorderBackgroundColor(GetTitleColor().Desaturate(0.2f))
+		.BorderBackgroundColor(GetTitleColor().Desaturate(GetTitleColorDesaturation()))
 		.Padding(0)
 		.HAlign(HAlign_Center)
 		.VAlign(VAlign_Center)
@@ -97,7 +134,7 @@ TSharedRef<SWidget> SNarrativeDialogueNode::CreateNodeTitleWidget()
 						.ButtonContent()
 						[
 							SNew(STextBlock)
-								.Text(GraphNode->GetNodeTitle(ENodeTitleType::EditableTitle))
+								.Text_Lambda([this]() { return GraphNode->GetNodeTitle(ENodeTitleType::EditableTitle); })
 								.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 12, "Bold"))
 						]
 				]
@@ -114,44 +151,51 @@ TSharedRef<SWidget> SNarrativeDialogueNode::CreateNodeNodeCenterContent()
 	}
 
 	UNarrativeDialogueNodeInfo* DialogueNodeInfo = DialogueNode->GetNodeInfoAs<UNarrativeDialogueNodeInfo>();
-	if (!DialogueNode)
+	if (!DialogueNodeInfo)
 	{
 		return SNullWidget::NullWidget;
 	}
 
-	if (DialogueNodeInfo->DialogueLine.DialogueText.IsEmpty())
+	auto GetInfo = [this]() -> const UNarrativeDialogueNodeInfo*
 	{
-		return SNew(SVerticalBox)
-			+ SVerticalBox::Slot()
-			.VAlign(VAlign_Center)
-			.FillContentHeight(50)
-			.AutoHeight()
-			[
-				SNew(STextBlock)
-					.Text(FText::FromString(TEXT("NO TEXT")))
-					.TextStyle(FAppStyle::Get(), "NormalText")
-					.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 12, "Bold"))
-					.ColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.05f, 0.05f, 1.0f)))
-			];
-	}
-
+		const auto* Node = Cast<UNarrativeDialogueNode>(GraphNode);
+		return Node ? Node->GetNodeInfoAs<UNarrativeDialogueNodeInfo>() : nullptr;
+	};
 	return SNew(SVerticalBox)
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		.Padding(FMargin(0, 5, 0, 5))
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0, 5))
 		[
-			SNew(STextBlock)
-				.Text(FText::FromString(TEXT("TEXT CONTENT")))
-				.TextStyle(FAppStyle::Get(), "NormalText")
-				.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 12, "Bold"))
-				.ColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.75f, 0.05f, 1.0f)))
+			SNew(STextBlock).Text_Lambda([GetInfo]()
+			{
+				const auto* Info = GetInfo();
+				if (!Info) { return FText::GetEmpty(); }
+				if (Info->HasDialogueLine()) { return FText::FromString(TEXT("DIALOGUE")); }
+				return FText::FromString(Info->GetAnimationSettings().Montage.IsNull() ? TEXT("NO CONTENT / CONTINUE") : TEXT("ANIMATION ONLY"));
+			})
+			.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 12, "Bold"))
+			.ColorAndOpacity(FLinearColor(1.0f, 0.75f, 0.05f))
 		]
-
-		+ SVerticalBox::Slot()
-		.AutoHeight()
-		.FillContentHeight(50)
+		+ SVerticalBox::Slot().AutoHeight()
 		[
-			CreatePreviewTextBlock()
+			SNew(SBox).Visibility_Lambda([GetInfo]()
+			{
+				const auto* Info = GetInfo();
+				return Info && Info->HasDialogueLine() ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			[CreatePreviewTextBlock()]
+		]
+		+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0, 4))
+		[
+			SNew(STextBlock).AutoWrapText(true).Text_Lambda([GetInfo]()
+			{
+				const auto* Info = GetInfo();
+				if (!Info) { return FText::GetEmpty(); }
+				const FDialogueAnimationSettings Settings = Info->GetAnimationSettings();
+				if (Settings.Montage.IsNull()) { return FText::GetEmpty(); }
+				const TCHAR* Target = Settings.Target == EDialogueAnimationTarget::Player ? TEXT("Player") :
+					(Settings.Target == EDialogueAnimationTarget::Speaker ? TEXT("Selected Speaker") : TEXT("Current Speaker"));
+				return FText::FromString(FString::Printf(TEXT("Animation: %s\n%s / %s"), *Settings.Montage.GetAssetName(), Target,
+					Settings.bWaitForCompletion ? TEXT("Wait for completion") : TEXT("Continue without waiting")));
+			})
 		];
 }
 
@@ -162,11 +206,17 @@ TSharedRef<SWidget> SNarrativeDialogueNode::CreateTitleComboButtonMenuContent()
 	if (UNarrativeDialogueNode* Node = Cast<UNarrativeDialogueNode>(GraphNode))
 	{
 		UBlueprint* Blueprint = FBlueprintEditorUtils::FindBlueprintForNode(Node);
-		UDialogue* Dialogue = Cast<UDialogue>(Blueprint->GeneratedClass->GetDefaultObject());
+		UDialogue* Dialogue = Blueprint && Blueprint->GeneratedClass ? Cast<UDialogue>(Blueprint->GeneratedClass->GetDefaultObject()) : nullptr;
 		if (!Dialogue)
 		{
 			return SNew(SBox);
 		}
+		Dialogue->EnsureSpeakerGuids();
+		ButtonList->AddSlot().AutoHeight()
+		[
+			SNew(SButton).Text(NSLOCTEXT("Narrative", "NoSpeaker", "None"))
+			.OnClicked_Lambda([Node]() { Node->SetSpeaker(FGuid()); return FReply::Handled(); })
+		];
 
 		for (const FSpeakerData& Data : Dialogue->Speakers)
 		{
@@ -178,19 +228,10 @@ TSharedRef<SWidget> SNarrativeDialogueNode::CreateTitleComboButtonMenuContent()
 				[
 					SNew(SButton)
 						.Text(SpeakerName)
+						.ToolTipText(FText::FromString(Data.SpeakerGuid.ToString()))
 						.OnClicked_Lambda([=]() -> FReply
 							{
-								const FScopedTransaction Transaction(NSLOCTEXT("Narrative", "ChangeNodeSpeaker", "Change Node Speaker"));
-								Node->Modify();
-								Node->GetGraph()->Modify();
-
-								if (UNarrativeDialogueNodeInfo* DialogueNodeInfo = Cast<UNarrativeDialogueNodeInfo>(Node->GetNarrativeNodeInfo()))
-								{
-									DialogueNodeInfo->Modify();
-									DialogueNodeInfo->SpeakerName = SpeakerName;
-								}
-
-								Node->GetGraph()->NotifyNodeChanged(Node);
+								Node->SetSpeaker(Data.SpeakerGuid);
 								return FReply::Handled();
 							})
 				];

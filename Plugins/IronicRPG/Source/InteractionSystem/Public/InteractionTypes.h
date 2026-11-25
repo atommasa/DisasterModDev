@@ -5,6 +5,8 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "GameplayTagContainer.h"
+#include "Items/ItemInstanceTypes.h"
+#include "Conditions/RPGConditionQuery.h"
 #include "InteractionTypes.generated.h"
 
 class UTexture2D;
@@ -81,6 +83,16 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
 	FText InitialUnavailableReasonText;
+
+	// Optional exact item and tag pair, checked when a held instance is used on this target.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
+	FItemInteractionRequirement ItemRequirement;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Interaction", meta=(ShowOnlyInnerProperties))
+	FRPGConditionQuery Conditions;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
+	FText ConditionsUnavailableText;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction|Detection",
 		meta=(UseComponentPicker, AllowedClasses="/Script/Engine.PrimitiveComponent"))

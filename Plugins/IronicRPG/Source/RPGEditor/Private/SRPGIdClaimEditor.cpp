@@ -3,6 +3,7 @@
 #include "SRPGIdClaimEditor.h"
 #include "RPGIdCategoryService.h"
 #include "RPGSettings.h"
+#include "RPGIdMigrationSaveUI.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Misc/MessageDialog.h"
@@ -23,6 +24,7 @@
 void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 {
 	Owners = InArgs._Owners;
+	ConfirmRename = InArgs._ConfirmRename;
 	FRPGIdCategoryStore::Get();
 	LastObservedId = CurrentId();
 	SetResult(FRPGIdClaimEditor::Inspect(Owners));
@@ -129,6 +131,16 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 		]
 		+ SVerticalBox::Slot().AutoHeight()
 		[
+			SNew(SButton).Text(LOCTEXT("OpenMigrationSaves", "Open RPGId Manager"))
+			.Visibility_Lambda([this]()
+			{
+				return (MigrationResult.IsSet() && MigrationResult->Code == ERPGIdReferenceMigrationWorkflowCode::Applied)
+					|| LastResult.Code == ERPGIdClaimResult::NotEditable ? EVisibility::Visible : EVisibility::Collapsed;
+			})
+			.OnClicked_Lambda([]() { FRPGIdMigrationSaveUI::Open(); return FReply::Handled(); })
+		]
+		+ SVerticalBox::Slot().AutoHeight()
+		[
 			SNew(SComboButton).OnGetMenuContent(this, &SRPGIdClaimEditor::BuildConflicts)
 			.Visibility_Lambda([this]() { return LastResult.Conflicts.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
 			.ButtonContent()[SNew(STextBlock).Text(LOCTEXT("Conflicts", "Open conflicting owner"))]
@@ -140,8 +152,8 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 				const FText ClaimPolicy = FRPGIdClaimEditor::GetPolicyText(Owners);
 				return CurrentId().IsValid()
 					? FText::Format(LOCTEXT("MigrationPolicy",
-						"{0}\nA sealed current-Release Id can offer Apply Migration after Check when every authored reference has a certified writer. "
-						"Migration does not save or seal artifacts."), ClaimPolicy)
+						"{0}\nReferenced ordinary Ids can offer Apply Rename after Check when every authored reference has a certified writer. "
+						"Current-Release Ids use Apply Migration. Packages require Save All; config changes share the Undo transaction."), ClaimPolicy)
 					: ClaimPolicy;
 			})
 		]
@@ -206,7 +218,8 @@ FReply SRPGIdClaimEditor::CheckDraft()
 	SetResult(FRPGIdClaimEditor::Preview(ClaimRequest));
 	ResetMigration();
 	const URPGPrimaryAsset* Owner = Owners.Num() == 1 ? Cast<URPGPrimaryAsset>(Owners[0].Get()) : nullptr;
-	if (!LastResult.CanApply() && Owner && ClaimRequest.ExpectedId.IsValid() && ClaimRequest.Candidate.IsValid()
+	if ((LastResult.Code == ERPGIdClaimResult::ReferencesUnsupported || LastResult.Code == ERPGIdClaimResult::NotEditable)
+		&& Owner && ClaimRequest.ExpectedId.IsValid() && ClaimRequest.Candidate.IsValid()
 		&& ClaimRequest.ExpectedId != ClaimRequest.Candidate)
 	{
 		FRPGIdReferenceMigrationWorkflowResult Preview = MigrationWorkflow.Preview(
@@ -227,10 +240,10 @@ FReply SRPGIdClaimEditor::ApplyDraft()
 {
 	if (IsMigrationReady())
 	{
-		const FText Warning = FText::Format(LOCTEXT("ConfirmMigration",
-			"Migrate the owner and {0} certified reference(s) in one Undo transaction? This does not save or seal anything."),
-			FText::AsNumber(MigrationResult->Plan.Edits.Num()));
-		if (FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::No, Warning) != EAppReturnType::Yes)
+		const FText Warning = MigrationResult->ConfirmationText();
+		const bool bConfirmed = ConfirmRename.IsBound() ? ConfirmRename.Execute(Warning)
+			: FMessageDialog::Open(EAppMsgType::YesNo, EAppReturnType::No, Warning) == EAppReturnType::Yes;
+		if (!bConfirmed)
 		{
 			return FReply::Handled();
 		}
@@ -260,7 +273,7 @@ bool SRPGIdClaimEditor::IsMigrationReady() const
 
 FText SRPGIdClaimEditor::ApplyButtonText() const
 {
-	return IsMigrationReady() ? LOCTEXT("ApplyMigration", "Apply Migration") : LOCTEXT("Apply", "Apply");
+	return IsMigrationReady() ? MigrationResult->ApplyLabel() : LOCTEXT("Apply", "Apply");
 }
 
 void SRPGIdClaimEditor::ResetMigration()

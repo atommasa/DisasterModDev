@@ -15,7 +15,7 @@ UE_DECLARE_GAMEPLAY_TAG_EXTERN(Team_Enemy)
 UE_DECLARE_GAMEPLAY_TAG_EXTERN(Team_Neutral)
 
 // This class does not need to be modified.
-UINTERFACE(MinimalAPI)
+UINTERFACE(BlueprintType, MinimalAPI, meta=(CannotImplementInterfaceInBlueprint))
 class URPGTeamAgentInterface : public UInterface
 {
 	GENERATED_BODY()
@@ -34,6 +34,7 @@ public:
 	virtual const FGameplayTag& GetDefaultTeamTag() const = 0;
 
 	// Returns the attitude of this actor towards another actor based on their team tags. It can be overridden by child classes to provide custom attitude logic.
+	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
 	virtual ETeamAttitude::Type GetTeamAttitudeTowards(const AActor* Other) const;
 	virtual ETeamAttitude::Type GetTeamAttitudeTowards(const IRPGTeamAgentInterface* Other) const;
 

@@ -51,7 +51,16 @@ TSharedRef<SWidget> SNarrativeCutsceneNode::CreateNodeNodeCenterContent()
 		.FillContentHeight(50)
 		[
 			SNew(STextBlock)
-				.Text(FText::FromString(FString::Printf(TEXT("Play %s"), *CutsceneNodeInfo->Cutscene->GetName())))
+				.Text_Lambda([WeakNode = TWeakObjectPtr<UNarrativeCutsceneNode>(CutsceneNode)]
+				{
+					const auto* Node = WeakNode.Get();
+					const auto* Info = Node ? Node->GetNodeInfoAs<UNarrativeCutsceneNodeInfo>() : nullptr;
+					if (!Info || !Info->Cutscene) { return FText::GetEmpty(); }
+					FString Text = FString::Printf(TEXT("Play %s"), *Info->Cutscene->GetName());
+					Text += Info->StartMarkID.IsNone() ? TEXT("\nStart: Playback Start / Follow Marks") :
+						FString::Printf(TEXT("\nStart Mark: %s"), *Info->StartMarkID.ToString());
+					return FText::FromString(Text);
+				})
 				.TextStyle(FAppStyle::Get(), "NormalText")
 				.Font(FSlateFontInfo(FCoreStyle::GetDefaultFont(), 10, "Bold"))
 				.ColorAndOpacity(FSlateColor(FLinearColor::Gray))

@@ -8,6 +8,7 @@
 #include "Assets/RPGPrimaryAsset.h"
 #include "ContentBrowserModule.h"
 #include "Editor.h"
+#include "Engine/Blueprint.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "IContentBrowserSingleton.h"
 #include "Misc/PackageName.h"
@@ -29,8 +30,9 @@ void SRPGIdAssetPicker::Construct(const FArguments& InArgs)
 	BaseAssetFilter = InArgs._OnShouldFilterAsset;
 	LimitedType = InArgs._LimitedType;
 
+	CategoryFilterType = LimitedType.Get(NAME_None);
 	SAssignNew(CategoryFilter, SRPGIdCategoryPickerFilter)
-		.LimitedType(LimitedType)
+		.LimitedType(CategoryFilterType)
 		.OnSelectionChanged(this, &SRPGIdAssetPicker::HandleCategoryChanged);
 
 	ChildSlot
@@ -83,6 +85,15 @@ void SRPGIdAssetPicker::RefreshDisplayedAsset()
 
 TSharedRef<SWidget> SRPGIdAssetPicker::BuildMenu()
 {
+	const FName CurrentLimit = LimitedType.Get(NAME_None);
+	if (CurrentLimit != CategoryFilterType)
+	{
+		CategoryFilterType = CurrentLimit;
+		SAssignNew(CategoryFilter, SRPGIdCategoryPickerFilter)
+			.LimitedType(CategoryFilterType)
+			.OnSelectionChanged(this, &SRPGIdAssetPicker::HandleCategoryChanged);
+	}
+
 	const FAssetData CurrentAsset = GetCurrentAssetData();
 	FMenuBuilder Menu(true, nullptr, nullptr, true);
 
@@ -109,6 +120,7 @@ TSharedRef<SWidget> SRPGIdAssetPicker::BuildMenu()
 	FAssetPickerConfig Config;
 	Config.SelectionMode = ESelectionMode::Single;
 	Config.Filter.ClassPaths.Add(URPGPrimaryAsset::StaticClass()->GetClassPathName());
+	Config.Filter.ClassPaths.Add(UBlueprint::StaticClass()->GetClassPathName());
 	Config.Filter.bRecursiveClasses = true;
 	Config.InitialAssetSelection = CurrentAsset;
 	Config.InitialAssetViewType = EAssetViewType::List;
@@ -165,11 +177,15 @@ EActiveTimerReturnType SRPGIdAssetPicker::RefreshAssetViewAfterCategoryChanged(d
 
 bool SRPGIdAssetPicker::ShouldFilterAsset(const FAssetData& AssetData) const
 {
+	if (!AssetData.IsInstanceOf(URPGPrimaryAsset::StaticClass(), EResolveClass::Yes) &&
+		!AssetData.TagsAndValues.Contains(TEXT("RPGBlueprintType"))) { return true; }
+	const FName CurrentLimit = LimitedType.Get(NAME_None);
+	if (!CurrentLimit.IsNone() && AssetData.GetPrimaryAssetId().PrimaryAssetType.GetName() != CurrentLimit) { return true; }
 	if (BaseAssetFilter.IsBound() && BaseAssetFilter.Execute(AssetData))
 	{
 		return true;
 	}
-	return CategoryFilter.IsValid() && CategoryFilter->ShouldFilterAsset(AssetData);
+	return CurrentLimit == CategoryFilterType && CategoryFilter.IsValid() && CategoryFilter->ShouldFilterAsset(AssetData);
 }
 
 FAssetData SRPGIdAssetPicker::GetCurrentAssetData() const
@@ -208,7 +224,7 @@ bool SRPGIdAssetPicker::TryGetClipboardAsset(FAssetData& OutAssetData) const
 
 	FAssetRegistryModule& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
 	OutAssetData = AssetRegistry.Get().GetAssetByObjectPath(SoftPath);
-	return OutAssetData.IsValid() && OutAssetData.IsInstanceOf(URPGPrimaryAsset::StaticClass(), EResolveClass::Yes) && !ShouldFilterAsset(OutAssetData);
+	return OutAssetData.IsValid() && !ShouldFilterAsset(OutAssetData);
 }
 
 bool SRPGIdAssetPicker::CanEditOrCopy() const
@@ -231,6 +247,15 @@ FText SRPGIdAssetPicker::GetAssetName() const
 FText SRPGIdAssetPicker::GetAssetToolTip() const
 {
 	const FString CurrentPath = ObjectPath.Get();
+	const FName CurrentLimit = LimitedType.Get(NAME_None);
+	if (!CurrentPath.IsEmpty() && !CurrentLimit.IsNone())
+	{
+		const FAssetData Current = GetCurrentAssetData();
+		if (Current.IsValid() && Current.GetPrimaryAssetId().PrimaryAssetType.GetName() != CurrentLimit)
+		{
+			return FText::Format(LOCTEXT("TypeMismatch", "{0}\nSelect an asset of type {1}."), FText::FromString(CurrentPath), FText::FromName(CurrentLimit));
+		}
+	}
 	return CurrentPath.IsEmpty() ? LOCTEXT("OpenPicker", "Select an RPG asset") : FText::FromString(CurrentPath);
 }
 
@@ -252,7 +277,7 @@ void SRPGIdAssetPicker::UseSelected()
 	ContentBrowser.Get().GetSelectedAssets(SelectedAssets);
 	for (const FAssetData& AssetData : SelectedAssets)
 	{
-		if (AssetData.IsInstanceOf(URPGPrimaryAsset::StaticClass(), EResolveClass::Yes) && !ShouldFilterAsset(AssetData))
+		if (!ShouldFilterAsset(AssetData))
 		{
 			OnObjectChanged.ExecuteIfBound(AssetData);
 			return;
@@ -308,7 +333,7 @@ void SRPGIdAssetPicker::SelectAsset(const FAssetData& AssetData)
 {
 	// An AssetView refresh may report that its filtered-out selection disappeared. Clear is an
 	// explicit menu action, so an invalid selection here is transient and must not commit or close.
-	if (!AssetData.IsValid())
+	if (!AssetData.IsValid() || ShouldFilterAsset(AssetData))
 	{
 		return;
 	}

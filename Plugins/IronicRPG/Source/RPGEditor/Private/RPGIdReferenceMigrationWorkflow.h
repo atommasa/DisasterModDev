@@ -18,6 +18,8 @@ struct FRPGIdReferenceMigrationWorkflowResult
 {
 	bool IsApplicable() const { return Code != ERPGIdReferenceMigrationWorkflowCode::NotApplicable; }
 	bool CanApply() const { return Code == ERPGIdReferenceMigrationWorkflowCode::Ready; }
+	FText ApplyLabel() const;
+	FText ConfirmationText() const;
 
 	ERPGIdReferenceMigrationWorkflowCode Code = ERPGIdReferenceMigrationWorkflowCode::NotApplicable;
 	FText Message;

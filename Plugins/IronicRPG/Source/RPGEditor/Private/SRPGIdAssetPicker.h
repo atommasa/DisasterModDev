@@ -14,12 +14,17 @@ class SRPGIdCategoryPickerFilter;
 class SRPGIdAssetPicker : public SCompoundWidget
 {
 	friend class FCategoryAssetPickerTransientSelectionTest;
+	friend class FCategoryAssetPickerTypeLimitTest;
+	friend class FCharacterSubsystemIdPinTest;
+	friend class FRPGIdBlueprintAssetTypeTest;
+	friend class FStructRPGIdAssetTypeTest;
+	friend class FRPGIdBlueprintAssetTypeTest;
 
 public:
 	SLATE_BEGIN_ARGS(SRPGIdAssetPicker) {}
 		SLATE_ATTRIBUTE(FString, ObjectPath)
 		SLATE_ATTRIBUTE(bool, IsEnabled)
-		SLATE_ARGUMENT(FName, LimitedType)
+		SLATE_ATTRIBUTE(FName, LimitedType)
 		SLATE_EVENT(FOnSetObject, OnObjectChanged)
 		SLATE_EVENT(FOnShouldFilterAsset, OnShouldFilterAsset)
 	SLATE_END_ARGS()
@@ -58,7 +63,8 @@ private:
 	TAttribute<bool> EntryEnabled;
 	FOnSetObject OnObjectChanged;
 	FOnShouldFilterAsset BaseAssetFilter;
-	FName LimitedType = NAME_None;
+	TAttribute<FName> LimitedType;
+	FName CategoryFilterType = NAME_None;
 
 	TSharedPtr<SComboButton> MenuButton;
 	TSharedPtr<SRPGIdCategoryPickerFilter> CategoryFilter;

@@ -5,16 +5,112 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "NativeGameplayTags.h"
+#include "GameplayAbilitySpecHandle.h"
 #include "CombatComponent.generated.h"
 
 class UAbilitySystemComponent;
+class UCombatComponent;
+struct FCombatTokenState;
+
+/** An opaque reservation; copies cannot return the same allocation twice. */
+USTRUCT(BlueprintType)
+struct RPGCORE_API FAttackTokenHandle
+{
+	GENERATED_BODY()
+	friend class UCombatComponent;
+public:
+	bool IsValid() const { return Pool.IsValid() && Id.IsValid(); }
+private:
+	UPROPERTY()
+	TWeakObjectPtr<UCombatComponent> Pool;
+	UPROPERTY()
+	FGuid Id;
+};
 
 struct FAttributeEventContext;
+
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCombatStateChanged, bool);
+DECLARE_MULTICAST_DELEGATE(FOnCombatAvailabilityChanged);
 
 UCLASS( meta=(BlueprintSpawnableComponent) )
 class RPGCORE_API UCombatComponent : public UActorComponent
 {
 	GENERATED_BODY()
+
+public: // Combat state
+	/** Enters combat on the authoritative character. Returns true only when the state changes. */
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat")
+	bool RequestEnterCombat();
+
+	/** Leaves combat on the authoritative character. Returns true only when the state changes. */
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat")
+	bool RequestExitCombat();
+
+	UFUNCTION(BlueprintPure, Category = "RPG|Combat")
+	bool IsInCombat() const { return bInCombat; }
+
+public: // Combat state
+	FOnCombatStateChanged OnCombatStateChanged;
+
+	/** A valid explicit exit also withdraws group membership when individual combat state was already false. */
+	FOnCombatAvailabilityChanged OnCombatExitRequested;
+
+private: // Combat state
+	bool bInCombat = false;
+
+public: // Attack tokens
+	/** Pure preview only; the attacker must acquire again when committing to an attack action. */
+	UFUNCTION(BlueprintPure, Category = "RPG|Combat|Tokens")
+	bool CanAcquireAttackTokens(AActor* Target, int32 Cost = 1) const;
+
+	/** Called on the attacker. All attackers of Target share its component's pool. */
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat|Tokens")
+	bool TryAcquireAttackTokens(AActor* Target, int32 Cost, FAttackTokenHandle& OutHandle);
+
+	/** Releases a prepared reservation. An active owned ability keeps it until actual GAS end. */
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat|Tokens")
+	bool ReleaseAttackTokens(UPARAM(ref) FAttackTokenHandle& Handle);
+
+	// Bind before activation, including abilities which end synchronously in ActivateAbility.
+	bool BindAttackTokenToAbility(const FAttackTokenHandle& Handle, UAbilitySystemComponent& ASC, FGameplayAbilitySpecHandle SpecHandle);
+
+	UFUNCTION(BlueprintPure, Category = "RPG|Combat|Tokens")
+	int32 GetAvailableCombatTokens() const;
+
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat", meta=(DeprecatedFunction, DeprecationMessage="Use TryAcquireAttackTokens."))
+	bool ReserveCombatTokens(int32 Amount);
+
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat", meta=(DeprecatedFunction, DeprecationMessage="Use ReleaseAttackTokens."))
+	bool RetrunCombatTokens(int32 Amount);
+
+protected: // Attack tokens
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI|Attack Tokens", meta=(ClampMin="0"))
+	int32 MaxCombatTokensAmount = 1;
+
+	UPROPERTY(BlueprintReadOnly, Category = "AI|Attack Tokens")
+	int32 CombatTokensAmount = 1;
+
+protected:
+	virtual void OnRegister() override;
+	virtual void OnUnregister() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+private:
+	bool ReleaseOwnedAttackToken(const FAttackTokenHandle& Handle, bool bForce);
+	void ClearAttackTokens();
+	void RefreshCombatTokens();
+	UFUNCTION()
+	void HandleTokenOwnerDestroyed(AActor* DestroyedActor);
+
+private:
+	TSharedPtr<FCombatTokenState> TokenState;
+
+public: // Death handling
+	UFUNCTION(BlueprintPure, Category = "Death")
+	bool IsDeathRequested() const { return bDeathRequested; }
+
+public: // Death handling
+	FOnCombatAvailabilityChanged OnCombatAvailabilityChanged;
 
 public: // Death handling
     UFUNCTION(BlueprintCallable, Category = "Death")
@@ -85,6 +181,14 @@ protected: // Post death hit reaction handling
 private: // Post death hit reaction handling
 	bool bPostDeathHitReactActive = false;
     // int32 PostDeathHitReactCount = 0;
+
+public: // Combat facts
+	/** Call only after an offensive ability has successfully started. A missed or untargeted attack can use null. */
+	UFUNCTION(BlueprintCallable, Category = "RPG|Combat")
+	bool ReportAttackStarted(AActor* IntendedTarget = nullptr);
+
+public: // Damage handling
+    void HandleDamage(const FAttributeEventContext& DamageEventContext);
 
 public: // Hit reaction handling
     UFUNCTION(BlueprintCallable, Category = "Hit Reaction")

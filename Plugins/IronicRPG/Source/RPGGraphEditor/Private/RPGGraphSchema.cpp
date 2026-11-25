@@ -9,6 +9,7 @@
 #include "Kismet2/BlueprintEditorUtils.h"
 #include "ScopedTransaction.h"
 #include "Nodes/RPGGraphNodeKnot.h"
+#include "Nodes/RPGGraphNodeBase.h"
 
 FLinearColor URPGGraphSchema::GetPinTypeColor(const FEdGraphPinType& PinType) const
 {
@@ -500,4 +501,9 @@ void FRPGConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* OutputPin, U
 
     Params.WireColor = GetDefaultWireColor(OutputPin, InputPin);
     Params.WireThickness = GetDefaultWireThickness(OutputPin, InputPin);
+}
+
+bool URPGGraphSchema::SupportsNodeClass(const UClass* NodeClass) const
+{
+    return NodeClass && (NodeClass->IsChildOf(URPGGraphNodeBase::StaticClass()) || NodeClass->IsChildOf(URPGGraphNodeKnot::StaticClass()));
 }

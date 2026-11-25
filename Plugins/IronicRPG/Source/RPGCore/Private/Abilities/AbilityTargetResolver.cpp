@@ -2,6 +2,9 @@
 
 
 #include "Abilities/AbilityTargetResolver.h"
+#include "Engine/World.h"
+#include "Engine/LatentActionManager.h"
+#include "TimerManager.h"
 
 UWorld* UAbilityTargetResolver::GetWorld() const
 {
@@ -23,4 +26,14 @@ void UAbilityTargetResolver::StartResolveTargets(AActor* SourceActor)
 void UAbilityTargetResolver::EndResolveTargets()
 {
 	EndResolveTargetsEvent();
+
+	// Blueprint cleanup still owns external subscriptions. Native cleanup covers
+	// timers and latent actions owned by the resolver object, including work
+	// scheduled by the End event itself.
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearAllTimersForObject(this);
+		World->GetLatentActionManager().RemoveActionsForObject(this);
+	}
+	Source.Reset();
 }

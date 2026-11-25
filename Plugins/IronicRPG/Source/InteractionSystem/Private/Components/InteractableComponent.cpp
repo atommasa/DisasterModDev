@@ -9,6 +9,7 @@
 
 #if WITH_EDITOR
 #include "Misc/DataValidation.h"
+#include "Items/ItemAsset.h"
 #include "Engine/BlueprintGeneratedClass.h"
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
@@ -49,6 +50,21 @@ EDataValidationResult UInteractableComponent::IsDataValid(FDataValidationContext
 		Result = EDataValidationResult::Invalid;
 	}
 
+	if (const auto* Requirement = GetItemInteractionRequirement(); Requirement &&
+		(!Requirement->ItemId.IsValid() || Requirement->ItemId.GetRebuiltIdType() != UItemAsset::GetAssetTypeStatic() ||
+			!Requirement->InteractionTag.IsValid()))
+	{
+		Context.AddError(FText::FromString(TEXT("Interaction item requirement needs an Item RPGId and an Interaction Tag.")));
+		Result = EDataValidationResult::Invalid;
+	}
+
+	FString ConditionDiagnostic;
+	if (!Interaction.Conditions.Validate(ConditionDiagnostic))
+	{
+		Context.AddError(FText::FromString(ConditionDiagnostic));
+		Result = EDataValidationResult::Invalid;
+	}
+
 	const TArray<UPrimitiveComponent*> DetectionComponents = ResolveDetectionComponents();
 	if (DetectionComponents.IsEmpty())
 	{
@@ -80,6 +96,11 @@ EDataValidationResult UInteractableComponent::IsDataValid(FDataValidationContext
 }
 
 #endif
+
+const FItemInteractionRequirement* UInteractableComponent::GetItemInteractionRequirement() const
+{
+	return Interaction.ItemRequirement.IsConfigured() ? &Interaction.ItemRequirement : nullptr;
+}
 
 FGuid UInteractableComponent::GetTargetId() const
 {
@@ -119,13 +140,29 @@ bool UInteractableComponent::CompleteInteraction(FGuid RequestId, const FInterac
 	return Owner->Get()->CompleteInteractionFromTarget(this, RequestId, Result);
 }
 
-bool UInteractableComponent::BuildFocusView(FInteractionFocusView& OutView) const
+bool UInteractableComponent::MeetsConditions(AActor* Interactor, FString& Diagnostic) const
+{
+	return !Interaction.Conditions.HasConditions() ||
+		(IsValid(Interactor) && Interaction.Conditions.Evaluate(const_cast<UInteractableComponent*>(this), Interactor, Diagnostic));
+}
+
+FText UInteractableComponent::GetConditionsUnavailableText() const
+{
+	return Interaction.ConditionsUnavailableText.IsEmpty()
+		? NSLOCTEXT("InteractionSystem", "ConditionsNotMet", "Interaction requirements are not met.")
+		: Interaction.ConditionsUnavailableText;
+}
+
+bool UInteractableComponent::BuildFocusView(FInteractionFocusView& OutView, AActor* Interactor, bool bCheckConditions) const
 {
 	if (!Interaction.ActionTag.IsValid())
 	{
 		return false;
 	}
-	const bool bEnabled = IsInteractionEnabled();
+	const bool bManuallyEnabled = IsInteractionEnabled();
+	FString Diagnostic;
+	const bool bConditionsMet = !bCheckConditions || !bManuallyEnabled || MeetsConditions(Interactor, Diagnostic);
+	const bool bEnabled = bManuallyEnabled && bConditionsMet;
 	if (!bEnabled && Interaction.UnavailablePresentation == EInteractionUnavailablePresentation::Hidden)
 	{
 		return false;
@@ -139,6 +176,11 @@ bool UInteractableComponent::BuildFocusView(FInteractionFocusView& OutView) cons
 	OutView.bEnabled = bEnabled;
 	OutView.UnavailableReasonTag = bRuntimeStateInitialized ? UnavailableReasonTag : Interaction.InitialUnavailableReasonTag;
 	OutView.UnavailableReasonText = bRuntimeStateInitialized ? UnavailableReasonText : Interaction.InitialUnavailableReasonText;
+	if (!bConditionsMet)
+	{
+		OutView.UnavailableReasonTag = InteractionNativeTags::ErrorConditionsNotMet;
+		OutView.UnavailableReasonText = GetConditionsUnavailableText();
+	}
 	OutView.ActivationPolicy = Interaction.ActivationPolicy;
 	return true;
 }
@@ -176,6 +218,21 @@ void UInteractableComponent::DispatchInteraction(UInteractionControlComponent* C
 		Failure.ReasonText = !OnInteractionRequested.IsBound()
 			? FText::FromString(TEXT("No interaction handler is bound."))
 			: FText::FromString(TEXT("The target is already handling another interaction."));
+		Control->CompleteInteractionFromTarget(this, RequestId, Failure);
+		return;
+	}
+
+	FString Diagnostic;
+	if (!IsInteractionEnabled() || !MeetsConditions(Interactor, Diagnostic))
+	{
+		if (!Diagnostic.IsEmpty())
+		{
+			UE_LOG(LogInteractionTarget, Verbose, TEXT("Invalid interaction conditions on %s: %s"), *GetNameSafe(GetOwner()), *Diagnostic);
+		}
+		FInteractionResult Failure;
+		Failure.Code = EInteractionResultCode::Failed;
+		Failure.ReasonTag = InteractionNativeTags::ErrorConditionsNotMet;
+		Failure.ReasonText = GetConditionsUnavailableText();
 		Control->CompleteInteractionFromTarget(this, RequestId, Failure);
 		return;
 	}

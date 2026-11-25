@@ -19,5 +19,4 @@ class FRPGMiniMapProjection
 public:
     static FRPGMiniMapUVBasis BuildUVBasis(
         const FResolvedGameZoneMapSheet& Sheet, const FVector& Center, const FVector2D& ViewportSize, float LocalUnitsPerWorldMeter);
-    static bool TryGetNorthUpAngle(float WorldYaw, float& OutAngle);
 };

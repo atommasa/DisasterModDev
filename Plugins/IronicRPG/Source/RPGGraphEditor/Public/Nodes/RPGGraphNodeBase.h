@@ -39,9 +39,11 @@ class RPGGRAPHEDITOR_API URPGGraphNodeBase : public UEdGraphNode
     GENERATED_BODY()
 
 public:
+    virtual bool CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const override;
     virtual UEdGraphPin* CreateRPGGraphPin(EEdGraphPinDirection Direction, FName InPinName);
 
     virtual void SetNodeInfoObject(UObject* InNodeInfo);
+    UObject* GetNodeInfoObject() const { return NodeInfoObject; }
 
     template<typename T>
     T* GetNodeInfoAs() const
@@ -55,6 +57,8 @@ public:
     virtual void DestroyNode() override;
 
     virtual void SyncPin();
+    virtual void PrepareForCopying() override;
+    virtual void PostPasteNode() override;
 
 public:
     virtual ECallableBindingType GetCallableBindingType() const { return ECallableBindingType::CBT_None; }

@@ -30,7 +30,7 @@ namespace
 {
 	constexpr uint32 CacheMagic = 0x52494749;
 	constexpr uint32 CacheSchemaVersion = 1;
-	constexpr uint32 FingerprintPolicyVersion = 2;
+	constexpr uint32 FingerprintPolicyVersion = 3;
 	constexpr int64 MaxCacheBytes = 256ll * 1024ll * 1024ll;
 	constexpr int32 MaxCacheRecords = 4 * 1024 * 1024;
 

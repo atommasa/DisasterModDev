@@ -1,14 +1,18 @@
 // Copyright Ironic Studio. All Rights Reserved.
-
 #pragma once
 
 #include "CoreMinimal.h"
 #include "Abilities/Tasks/AbilityTask.h"
 #include "GameplayTagContainer.h"
+#include "Characters/CharacterDataTypes.h"
 #include "AbilityTask_PlayPhaseAndWait.generated.h"
 
 // Kept forward-declared here to avoid making every includer of this task pull in the custom ASC header.
 enum class EInputRouteResult : uint8;
+class UAbilityTask_PlayMontageAndWait;
+class UAbilityTask_AimAtActionTarget;
+class UAbilityTask_ApproachActionTarget;
+class URPGGameplayAbility;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FPhaseWaitSimpleDelegate, FGameplayTag, BufferedInputTag);
 
@@ -41,7 +45,7 @@ struct RPGCORE_API FPhaseComboInputSettings
 	FGameplayTag ComboTransitionEventTag;
 
 	/** Inputs this phase is allowed to buffer while its combo window is open. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combo", meta=(Categories = "Ability.Input"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Combo", meta=(Categories = "Input"))
 	FGameplayTagContainer AllowedInputTags;
 
 	/**
@@ -66,11 +70,10 @@ struct RPGCORE_API FPhaseComboInputSettings
 	}
 };
 
-UCLASS()
+UCLASS(meta=(ExposedAsyncProxy = "Phase Task"))
 class RPGCORE_API UAbilityTask_PlayPhaseAndWait : public UAbilityTask
 {
 	GENERATED_BODY()
-
 public:
 	UPROPERTY(BlueprintAssignable)
 	FPhaseWaitSimpleDelegate OnCompleted;
@@ -85,21 +88,30 @@ public:
 	FPhaseWaitSimpleDelegate OnCancelled;
 
 	/**
-	 * Fired only when ComboTransitionEventTag is received.
-	 *
-	 * BufferedInputTag is invalid when the player did not provide a valid input
-	 * during this phase's combo window.
+	 * Offers a valid buffered input when ComboTransitionEventTag is received.
+	 * Resolve the next phase in Blueprint, then call CommitComboTransition before
+	 * playing it. Without a commit, this phase retains its normal terminal callbacks.
 	 */
 	UPROPERTY(BlueprintAssignable)
 	FPhaseWaitSimpleDelegate OnComboTransition;
 
-	UFUNCTION(BlueprintCallable, Category = "Ability|Tasks", meta=(HidePin = "OwningAbility", DefaultToSelf = "OwningAbility",BlueprintInternalUseOnly = "true"))
+	UFUNCTION(BlueprintCallable, Category = "Ability|Tasks",
+		meta=(HidePin="OwningAbility", DefaultToSelf="OwningAbility", BlueprintInternalUseOnly="true",
+		AdvancedDisplay="bOverridePlaybackSettings,PlaybackSettings"))
 	static UAbilityTask_PlayPhaseAndWait* PlayPhaseAndWaitProxy(
 		UGameplayAbility* OwningAbility,
 		FName TaskInstanceName,
 		int32 Index = 0,
-		FPhaseComboInputSettings ComboInputSettings = FPhaseComboInputSettings()
+		FPhaseComboInputSettings ComboInputSettings = FPhaseComboInputSettings(),
+		bool bOverridePlaybackSettings = false,
+		FCharacterAnimEntry PlaybackSettings = FCharacterAnimEntry()
 	);
+
+	// Call synchronously from OnComboTransition after accepting a next phase.
+	// Returns true once, silently retires both tasks, and leaves the current montage
+	// playing for immediate replacement. It does not end the owning ability.
+	UFUNCTION(BlueprintCallable, Category = "Ability|Tasks|Combo")
+	bool CommitComboTransition();
 
 	virtual void Activate() override;
 	virtual void ExternalCancel() override;
@@ -109,78 +121,80 @@ protected:
 	virtual void OnDestroy(bool AbilityEnded) override;
 
 private:
+	friend struct FPhaseWaitTestAccess;
+	friend struct FApproachPhaseTestAccess;
+	void StartPhaseTargeting(URPGGameplayAbility& RPGAbility);
+	UAbilityTask_PlayMontageAndWait* CreateMontageTask(const FCharacterAnimEntry& Entry);
+
 	enum class EPhaseTaskResult : uint8
 	{
 		Completed,
 		Interrupted,
-		Cancelled
+		Cancelled,
+		ComboTransition
 	};
 
 	void FinishTask(EPhaseTaskResult Result, bool bStopInnerTask);
-
 	void BindInnerTaskDelegates();
 	void UnbindInnerTaskDelegates();
-
 	void RegisterGameplayEventCallbacks();
 	void UnregisterGameplayEventCallbacks();
-
 	void RegisterComboInputListener();
 	void UnregisterComboInputListener();
-
 	bool StopPlayingPhase();
 
 	/** Called by URPGAbilitySystemComponent's input router. */
 	EInputRouteResult HandleComboInputTag(const FGameplayTag& InputTag);
-
 	void HandleComboWindowOpened(const FGameplayEventData* Payload);
 	void HandleComboWindowClosed(const FGameplayEventData* Payload);
 	void HandleComboTransition(const FGameplayEventData* Payload);
 
 	UFUNCTION()
 	void HandleCompleted();
-
 	UFUNCTION()
 	void HandleBlendOut();
-
 	UFUNCTION()
 	void HandleInterrupted();
-
 	UFUNCTION()
 	void HandleCancelled();
 
 private:
 	UPROPERTY()
 	TObjectPtr<class UAbilityTask_PlayMontageAndWait> PlayMontageTask;
+	TWeakObjectPtr<UAbilityTask_AimAtActionTarget> PhaseAimTask;
+	TWeakObjectPtr<UAbilityTask_ApproachActionTarget> PhaseApproachTask;
+	TWeakObjectPtr<class UAbilityTask_MeleeContactWindow> PhaseContactTask;
 
 	UPROPERTY()
 	int32 PhaseIndex = INDEX_NONE;
-
 	UPROPERTY()
 	FPhaseComboInputSettings ComboSettings;
 
+	UPROPERTY()
+	FCharacterAnimEntry PlaybackSettings;
+
+	bool bOverridePlaybackSettings = false;
+
 	/** Becomes true only between the configured Combo Window Open / Close events. */
 	bool bComboWindowOpen = false;
-
 	/** First valid input wins for one combo window. */
 	bool bHasBufferedComboInput = false;
-
 	UPROPERTY()
 	FGameplayTag BufferedComboInputTag;
 
 	/** Prevent terminal callbacks from re-entering while EndTask() destroys this task. */
 	bool bIsFinishing = false;
-
+	bool bPhaseTargetingStarted = false;
+	// Only an accepted branch in the current synchronous callback may commit a handoff.
+	bool bIsResolvingComboTransition = false;
 	/** Prevent duplicate OnBlendOut broadcasts if the inner task reports it more than once. */
 	bool bHasBroadcastBlendOut = false;
-
 	/** Tracks whether our callbacks are still registered on the inner montage task. */
 	bool bInnerTaskDelegatesBound = false;
-
 	/** Handles for GenericGameplayEventCallbacks on the owning ASC. */
 	FDelegateHandle ComboWindowOpenEventHandle;
 	FDelegateHandle ComboWindowCloseEventHandle;
 	FDelegateHandle ComboTransitionEventHandle;
-
 	/** Handle returned by URPGAbilitySystemComponent::RegisterInputTagListener. */
 	FDelegateHandle ComboInputListenerHandle;
 };

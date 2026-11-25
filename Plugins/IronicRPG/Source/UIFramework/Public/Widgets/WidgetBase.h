@@ -21,6 +21,9 @@ class UIFRAMEWORK_API UWidgetBase : public UUserWidget
 protected:
     virtual void NativeConstruct() override;
 
+    /** Gives the foreground page wheel input while pointer interaction is hidden. */
+    virtual void HandleMouseWheelWhileHidden(float WheelDelta) {}
+
 public:
     UFUNCTION(BlueprintCallable, Category = "RPG|UI", meta=(AutoCreateRefTerm = "InArgs"))
     void InitializeWidget(const FRPGUIOpenArgs& InArgs);
@@ -48,8 +51,21 @@ public:
     UFUNCTION(BlueprintPure, Category = "RPG|UI")
     bool ShouldBlockGameplayInput() const { return bBlockGameplayInput; }
 
+    // Whether this page allows the cursor to appear when the mouse moves.
     UFUNCTION(BlueprintPure, Category = "RPG|UI")
     bool ShouldShowMouseCursor() const { return bShowMouseCursor; }
+
+    /** Moves the cursor to game viewport pixels, measured from its top-left corner. Clamps to the viewport bounds. */
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Mouse")
+    bool SetMousePositionInViewport(FVector2D Position);
+
+    /** Moves the cursor to the center of the game viewport. */
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Mouse")
+    bool CenterMouseInViewport();
+
+    /** Use when a custom keyboard or gamepad action takes over from the mouse on the active page. */
+    UFUNCTION(BlueprintCallable, Category = "RPG|UI|Mouse")
+    void HideUIMouseCursor();
 
     // Called only by UUIWidgetStack.  They are public so the stack does not
     // need to know any concrete page subclasses.
@@ -83,11 +99,18 @@ protected:
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RPG|UI")
     bool bBlockGameplayInput = true;
 
-    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RPG|UI")
-    bool bShowMouseCursor = true;
+    // Allow mouse movement to reveal the cursor and enable pointing, clicking and scrolling on this page.
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "RPG|UI|Mouse", meta=(DisplayName="Use Mouse"))
+    bool bShowMouseCursor = false;
 
     UFUNCTION(BlueprintCallable, Category = "RPG|UI")
     void PlayUISoundEffect(USoundBase* Sound);
+
+private:
+    friend class UUIControlComponent;
+
+    bool MoveViewportMouse(TOptional<FVector2D> Position);
+    void RefreshStackMousePolicy();
 
 private:
     UPROPERTY(Transient)

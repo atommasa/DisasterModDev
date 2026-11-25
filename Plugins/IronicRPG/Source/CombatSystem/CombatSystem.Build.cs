@@ -37,6 +37,9 @@ public class CombatSystem : ModuleRules
 			{
 				"CoreUObject",
 				"Engine",
+				"GameplayAbilities",
+				"GameplayTags",
+				"CharacterSystem",
 				"Slate",
 				"SlateCore",
 				// ... add private dependencies that you statically link with here ...	

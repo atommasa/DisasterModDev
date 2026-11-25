@@ -6,6 +6,41 @@
 #include "Camera/RPGSpringArmComponent.h"
 #include "Kismet/KismetSystemLibrary.h"
 
+uint64 ARPGPlayerCameraManager::AcquireCameraControl(UObject* Requester)
+{
+    if (!IsValid(Requester) || bTransitionActive || (CameraControlOwner.IsValid() && CameraControlOwner.Get() != Requester)) { return 0; }
+    if (CameraControlOwner.Get() == Requester) { return CameraControlRevision; }
+    CameraControlOwner = Requester;
+    return ++CameraControlRevision;
+}
+
+bool ARPGPlayerCameraManager::OwnsCameraControl(const UObject* Requester, uint64 Token) const
+{
+    return Token != 0 && Token == CameraControlRevision && CameraControlOwner.IsValid() && CameraControlOwner.Get() == Requester;
+}
+
+void ARPGPlayerCameraManager::ReleaseCameraControl(const UObject* Requester, uint64 Token)
+{
+    if (OwnsCameraControl(Requester, Token)) { CameraControlOwner.Reset(); ++CameraControlRevision; }
+}
+
+bool ARPGPlayerCameraManager::SetControlledViewTarget(UObject* Requester, uint64 Token, AActor* Target, FViewTargetTransitionParams Params)
+{
+    if (!OwnsCameraControl(Requester, Token)) { return false; }
+    Super::SetViewTarget(Target, Params);
+    return OwnsCameraControl(Requester, Token);
+}
+
+void ARPGPlayerCameraManager::SetViewTarget(AActor* NewViewTarget, FViewTargetTransitionParams TransitionParams)
+{
+    if (CameraControlOwner.IsValid())
+    {
+        CameraControlOwner.Reset();
+        ++CameraControlRevision;
+    }
+    Super::SetViewTarget(NewViewTarget, TransitionParams);
+}
+
 void ARPGPlayerCameraManager::UpdateCamera(float DeltaTime)
 {
     if (!bTransitionActive)
@@ -66,6 +101,9 @@ void ARPGPlayerCameraManager::ActorCameraViewTransition(AActor* NewTargetActor, 
     {
         return;
     }
+
+    // Character handoff supersedes temporary scripted views without cancelling the possession callback.
+    if (CameraControlOwner.IsValid()) { SetViewTarget(GetViewTarget()); }
 
     TargetActor = NewTargetActor;
 

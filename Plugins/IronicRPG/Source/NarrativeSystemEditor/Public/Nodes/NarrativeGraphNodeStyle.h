@@ -12,12 +12,10 @@
 class NARRATIVESYSTEMEDITOR_API SNarrativeGraphNodeBase : public SRPGGraphNodeBase
 {
 protected:
-	virtual void BindNodeInfoChanged() override;
-	virtual void UnbindNodeInfoChanged() override;
+	virtual TSharedRef<SWidget> CreateNodeNodeContentArea() override;
+	virtual FLinearColor GetTitleColor() const override;
+	virtual float GetTitleColorDesaturation() const override { return 0.0f; }
 
 	UNarrativeNodeInfo* GetNarrativeNodeInfo() const;
 
-private:
-	TWeakObjectPtr<UNarrativeNodeInfo> BoundNodeInfo;
-	FDelegateHandle NodeInfoPropertyChangedHandle;
 };

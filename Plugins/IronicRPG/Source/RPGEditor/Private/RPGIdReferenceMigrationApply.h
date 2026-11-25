@@ -22,6 +22,7 @@ enum class ERPGIdReferenceMigrationApplyCode : uint8
 
 struct FRPGIdReferenceMigrationApplyResult
 {
+	ERPGIdReferenceMigrationMode Mode = ERPGIdReferenceMigrationMode::ReleasedMigration;
 	bool IsSuccess() const { return Code == ERPGIdReferenceMigrationApplyCode::Success; }
 
 	ERPGIdReferenceMigrationApplyCode Code = ERPGIdReferenceMigrationApplyCode::PreflightFailed;

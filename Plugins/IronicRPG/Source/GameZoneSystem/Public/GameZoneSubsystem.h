@@ -21,11 +21,37 @@
 
 class UGameZonePointComponent;
 class APlayerController;
+class APawn;
 class FGameZoneMarkerRegistry;
 struct FGameZoneMapPresentationState;
 struct FGameZoneMarkerMutationResult;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnGameZoneTravelCompleted, const FGameZoneContext&, Context);
+
+UENUM(BlueprintType)
+enum class EGameZoneArrivalReason : uint8
+{
+	Travel,
+	NewGame,
+	LoadSave
+};
+
+USTRUCT(BlueprintType)
+struct GAMEZONESYSTEM_API FGameZoneArrival
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="Game Zone")
+	FGuid ArrivalId;
+
+	UPROPERTY(BlueprintReadOnly, Category="Game Zone")
+	FGameZoneContext Context;
+
+	UPROPERTY(BlueprintReadOnly, Category="Game Zone")
+	EGameZoneArrivalReason Reason = EGameZoneArrivalReason::Travel;
+};
+
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGameZoneArrivalReady, const FGameZoneArrival&, Arrival, APlayerController*, PlayerController);
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMapMarkerChange, const FMapMarkerChange&, Change);
 DECLARE_DYNAMIC_DELEGATE_OneParam(FOnGameZonePresentationReady, const FGameZonePresentationSnapshot&, Snapshot);
@@ -65,6 +91,14 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "RPG|GameZone")
 	FOnGameZoneTravelCompleted OnGameZoneTravelCompleted;
 
+	// Fires once for an accepted arrival after the destination, party, loading screen and save providers are ready.
+	UPROPERTY(BlueprintAssignable, Category="RPG|GameZone")
+	FOnGameZoneArrivalReady OnArrivalReady;
+
+	// For listeners registered after the event. Compare ArrivalId to avoid processing an arrival twice.
+	UFUNCTION(BlueprintPure, Category="RPG|GameZone")
+	bool TryGetReadyArrival(FGameZoneArrival& Arrival, APlayerController*& PlayerController) const;
+
 	UFUNCTION(BlueprintCallable, Category = "RPG|GameZone")
 	FGameZoneContext GetCurrentContext() const { return CurrentContext; }
 
@@ -80,8 +114,18 @@ public:
 #endif // WITH_EDITOR
 
 private:
-	TRPGCoroutine<> BeginZoneTravel(const FGameZoneContext& NewContext, TDelegate<void()> Completion);
+	TRPGCoroutine<> BeginZoneTravel(FGameZoneContext NewContext, TDelegate<void()> Completion,
+		EGameZoneArrivalReason Reason = EGameZoneArrivalReason::Travel, uint32 SaveRequestId = 0);
 	TRPGCoroutine<> CompleteZoneTravel();
+	void WatchArrivalReadiness();
+	void StopWatchingArrival();
+	void ResetArrival();
+	void TryPublishArrival();
+	void HandleArrivalSaveFailed(const FString& Diagnostic);
+	void HandleArrivalTravelFailed(UWorld* World, ETravelFailure::Type Failure, const FString& Diagnostic);
+
+	UFUNCTION()
+	void HandleArrivalLoadingStopped();
 
 public:
 	/** True until travel completion callbacks have finished. Presentation adapters must wait before starting a new session. */
@@ -91,6 +135,21 @@ private:
 	void FailZoneTravel(const FString& Reason);
 
 	bool ResolveZoneMap(const FRPGId& ZoneId, FString& OutMapPackageName) const;
+
+private:
+	FGameZoneArrival PendingArrival;
+	FGameZoneArrival ReadyArrival;
+	FString PendingTravelMap;
+	TWeakObjectPtr<UWorld> ArrivalWorld;
+	TWeakObjectPtr<APlayerController> ArrivalController;
+	TWeakObjectPtr<APawn> ArrivalPawn;
+	uint32 ArrivalSaveRequestId = 0;
+	FSimpleDelegate ReleaseArrivalPresentation;
+	bool bCompletingTravel = false;
+
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FGameZoneArrivalReadinessTest;
+#endif
 
 public:
 	virtual EGameZonePointRegistrationResult RegisterPoint(

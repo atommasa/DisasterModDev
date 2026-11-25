@@ -22,8 +22,33 @@ void USaveGameSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void USaveGameSubsystem::Deinitialize()
 {
+	++SlotReadRequestId;
 	ClearLoadTracking();
+	SaveExtensions.Reset();
 	Super::Deinitialize();
+}
+
+uint32 USaveGameSubsystem::GetPendingProviderLoadRequest(ISaveable* Provider) const
+{
+	return PendingSubsystems.Contains(Provider) ? ActiveLoadRequestId : 0;
+}
+
+bool USaveGameSubsystem::IsNewGameLoadRequest(uint32 RequestId) const
+{
+	return RequestId != 0 && RequestId == ActiveLoadRequestId && bNewGameLoadRequest;
+}
+
+bool USaveGameSubsystem::HasCompletedLoadRequest(uint32 RequestId) const
+{
+	return RequestId != 0 && RequestId == ActiveLoadRequestId && RequestId == CompletedLoadRequestId;
+}
+
+void USaveGameSubsystem::ReportProviderLoadFailed(ISaveable* Provider, uint32 RequestId, const FString& Diagnostic)
+{
+	if (!RequestId || RequestId != GetPendingProviderLoadRequest(Provider)) { return; }
+	ClearLoadTracking();
+	++ActiveLoadRequestId;
+	OnSaveGameLoadFailed.Broadcast(Diagnostic);
 }
 
 void USaveGameSubsystem::ClearLoadTracking()
@@ -38,6 +63,7 @@ void USaveGameSubsystem::ClearLoadTracking()
 
 	LoadCompleteHandles.Empty();
 	PendingSubsystems.Empty();
+	PendingSaveExtensions.Reset();
 }
 
 void USaveGameSubsystem::HandleSubsystemLoadCompleted(ISaveable* Provider, uint32 LoadRequestId)
@@ -63,8 +89,37 @@ void USaveGameSubsystem::HandleSubsystemLoadCompleted(ISaveable* Provider, uint3
 	UE_LOG(LogSaveSystem, Log, TEXT("Subsystem %s has completed loading."), *Provider->_getUObject()->GetName());
 	if (PendingSubsystems.IsEmpty())
 	{
+		CompleteLoad(LoadRequestId);
+	}
+}
+
+void USaveGameSubsystem::CompleteLoad(uint32 LoadRequestId)
+{
+	SaveExtensions = MoveTemp(PendingSaveExtensions);
+	CompletedLoadRequestId = LoadRequestId;
+	OnSaveExtensionsLoaded.Broadcast();
+	if (HasCompletedLoadRequest(LoadRequestId))
+	{
 		OnSaveGameLoadCompleted.Broadcast();
 	}
+}
+
+void USaveGameSubsystem::SetSaveExtension(FName ExtensionId, const FInstancedStruct& Data)
+{
+	if (ExtensionId.IsNone()) { return; }
+	if (Data.IsValid())
+	{
+		SaveExtensions.Add(ExtensionId, Data);
+	}
+	else
+	{
+		SaveExtensions.Remove(ExtensionId);
+	}
+}
+
+FInstancedStruct USaveGameSubsystem::GetSaveExtension(FName ExtensionId) const
+{
+	return SaveExtensions.FindRef(ExtensionId);
 }
 
 void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
@@ -130,6 +185,7 @@ void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
 			}
 		}
 	}
+	SaveGameInstance->SaveExtensions = SaveExtensions;
 
 	if (bAsync)
 	{
@@ -146,6 +202,9 @@ void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
 
 void USaveGameSubsystem::LoadGame(const FString& SlotName, bool bAsync)
 {
+	ClearLoadTracking();
+	++ActiveLoadRequestId;
+	const uint32 ReadRequestId = ++SlotReadRequestId;
 	if (SlotName.IsEmpty())
 	{
 		UE_LOG(LogSaveSystem, Warning, TEXT("LoadGame called with an empty SlotName! This will be treated as a new game."));
@@ -154,11 +213,15 @@ void USaveGameSubsystem::LoadGame(const FString& SlotName, bool bAsync)
 	if (bAsync)
 	{
 		FAsyncLoadGameFromSlotDelegate LoadDelegate;
-		LoadDelegate.BindUObject(this, &USaveGameSubsystem::OnGameLoaded);
+		LoadDelegate.BindWeakLambda(this, [this, ReadRequestId](const FString& LoadedSlot, int32 UserIndex, USaveGame* SaveGame)
+		{
+			if (ReadRequestId == SlotReadRequestId) { OnGameLoaded(LoadedSlot, UserIndex, SaveGame); }
+		});
 		UGameplayStatics::AsyncLoadGameFromSlot(SlotName, 0, LoadDelegate);
 	}
-	else if (URPGSaveGame* LoadedGame = Cast<URPGSaveGame>(UGameplayStatics::LoadGameFromSlot(SlotName, 0)))
+	else
 	{
+		USaveGame* LoadedGame = SlotName.IsEmpty() ? nullptr : UGameplayStatics::LoadGameFromSlot(SlotName, 0);
 		OnGameLoaded(SlotName, 0, LoadedGame);
 	}
 }
@@ -361,6 +424,14 @@ void USaveGameSubsystem::OnGameSaved(const FString& SlotName, const int32 UserIn
 void USaveGameSubsystem::OnGameLoaded(const FString& SlotName, const int32 UserIndex, USaveGame* SaveGame)
 {
 	URPGSaveGame* SaveGameInstance = Cast<URPGSaveGame>(SaveGame);
+	if (!SaveGameInstance && !SlotName.IsEmpty())
+	{
+		const FString Diagnostic = FString::Printf(TEXT("Save slot '%s' could not be read."), *SlotName);
+		ClearLoadTracking();
+		++ActiveLoadRequestId;
+		OnSaveGameLoadFailed.Broadcast(Diagnostic);
+		return;
+	}
 	if (SaveGameInstance)
 	{
 		const FRPGSaveGameMigrationResult MigrationResult = FRPGSaveGameMigrator::MigrateToCurrent(*SaveGameInstance);
@@ -380,6 +451,8 @@ void USaveGameSubsystem::OnGameLoaded(const FString& SlotName, const int32 UserI
 	// Async provider work cannot always be cancelled, so callbacks also verify this id.
 	ClearLoadTracking();
 	const uint32 ThisLoadRequestId = ++ActiveLoadRequestId;
+	bNewGameLoadRequest = SlotName.IsEmpty();
+	if (SaveGameInstance) { PendingSaveExtensions = SaveGameInstance->SaveExtensions; }
 
 	for (TObjectIterator<UGameInstanceSubsystem> It; It; ++It)
 	{
@@ -412,16 +485,18 @@ void USaveGameSubsystem::OnGameLoaded(const FString& SlotName, const int32 UserI
 	const TArray<ISaveable*> SubsystemsToLoad = PendingSubsystems.Array();
 	for (ISaveable* Provider : SubsystemsToLoad)
 	{
+		if (ThisLoadRequestId != ActiveLoadRequestId) { return; }
 		const FName ModuleType = Provider->GetSaveModuleType();
 		Provider->LoadDataFrom(SaveGameInstance ? SaveGameInstance->SaveModules.FindRef(ModuleType) : FInstancedStruct());
 	}
 
+	if (ThisLoadRequestId != ActiveLoadRequestId) { return; }
 	if (SubsystemsToLoad.IsEmpty())
 	{
-		OnSaveGameLoadCompleted.Broadcast();
+		CompleteLoad(ThisLoadRequestId);
 	}
 
-	UpdatePlayTimeBySlot(SlotName);
+	if (ThisLoadRequestId == ActiveLoadRequestId) { UpdatePlayTimeBySlot(SlotName); }
 }
 
 void USaveGameSubsystem::InitializeMetaDataSaveGame()

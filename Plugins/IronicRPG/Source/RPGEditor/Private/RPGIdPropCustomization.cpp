@@ -3,16 +3,19 @@
 #pragma once
 
 #include "RPGIdPropCustomization.h"
+#include "RPGIdBlueprintAssetType.h"
 #include "SRPGIdAssetPicker.h"
 #include "SRPGIdClaimEditor.h"
 #include "DetailWidgetRow.h"
 #include "DetailLayoutBuilder.h"
+#include "IDetailChildrenBuilder.h"
+#include "IPropertyUtilities.h"
+#include "Kismet2/StructureEditorUtils.h"
 #include "PropertyCustomizationHelpers.h"
+#include "StructUtils/UserDefinedStruct.h"
 
 #include "Assets/RPGPrimaryAsset.h"
 #include "Assets/RPGAssetManager.h"
-
-#include "Misc/MessageDialog.h"
 
 #define LOCTEXT_NAMESPACE "RPGIdCustomization"
 
@@ -114,6 +117,53 @@ void FRPGIdCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> PropertyHa
 
 void FRPGIdCustomization::CustomizeChildren(TSharedRef<IPropertyHandle> PropertyHandle, IDetailChildrenBuilder& ChildBuilder, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
+	const TSharedPtr<IPropertyUtilities> Utilities = CustomizationUtils.GetPropertyUtilities();
+	const FProperty* Property = PropertyHandle->GetProperty();
+	const TArray<TWeakObjectPtr<UObject>>* Selection = Utilities ? &Utilities->GetSelectedObjects() : nullptr;
+	UUserDefinedStruct* Struct = Selection && Selection->Num() == 1 ? Cast<UUserDefinedStruct>((*Selection)[0].Get()) : nullptr;
+	if (!Struct || !Property || Property->GetOwnerStruct() != Struct)
+	{
+		return;
+	}
+
+	const FGuid MemberGuid = FStructureEditorUtils::GetGuidForProperty(Property);
+	if (!MemberGuid.IsValid())
+	{
+		return;
+	}
+
+	const TWeakObjectPtr<UUserDefinedStruct> WeakStruct = Struct;
+	const TWeakPtr<IPropertyUtilities> WeakUtilities = Utilities;
+	const FText Label = LOCTEXT("StructMemberAssetType", "Asset Type");
+	ChildBuilder.AddCustomRow(Label).RowTag(TEXT("RPGIdStructMemberAssetType"))
+	.NameContent()
+	[
+		SNew(STextBlock).Font(IDetailLayoutBuilder::GetDetailFont()).Text(Label)
+	]
+	.ValueContent().MinDesiredWidth(150)
+	[
+		RPGIdBlueprintAssetType::CreateTypeSelector(
+			[WeakStruct, MemberGuid]()
+			{
+				const UUserDefinedStruct* Owner = WeakStruct.Get();
+				const FString* Type = Owner ? FStructureEditorUtils::GetMetaData(Owner, MemberGuid, ID_TYPE_TAG) : nullptr;
+				return Type ? FName(*Type) : NAME_None;
+			},
+			[WeakStruct, WeakUtilities, MemberGuid](FName Type)
+			{
+				if (const TSharedPtr<IPropertyUtilities> EditorUtilities = WeakUtilities.Pin())
+				{
+					// Updating metadata can recompile the struct and rebuild this details tree.
+					EditorUtilities->EnqueueDeferredAction(FSimpleDelegate::CreateLambda([WeakStruct, MemberGuid, Type]()
+					{
+						if (UUserDefinedStruct* Owner = WeakStruct.Get())
+						{
+							RPGIdBlueprintAssetType::SetStructMemberType(*Owner, MemberGuid, Type);
+						}
+					}));
+				}
+			})
+	];
 }
 
 FRPGIdCustomization::~FRPGIdCustomization()
@@ -222,22 +272,10 @@ void FRPGIdCustomization::UpdatePropertyEntryBox()
 		return;
 	}
 	
-	// Check if the value is of type FRPGId
-	FRPGId& RPGId = *static_cast<FRPGId*>(ValuePtr);
-	FName IdType = RPGId.GetIdType();
-
-	// If the IdType is None or does not match the LimitedType, reset the asset and show an error message
-	if (IdType != LimitedType && LimitedType != NAME_None)
+	const FRPGId& RPGId = *static_cast<const FRPGId*>(ValuePtr);
+	if (!RPGId.IsValid())
 	{
-		if (RPGId.IsValid())
-		{
-			FText ErrorMessage = FText::FromString(FString::Printf(TEXT("%s is not a valid id for this property!"), *RPGId.ToString()));
-			FMessageDialog::Open(EAppMsgType::Ok, ErrorMessage);
-		}
-		
 		_Asset.Reset();
-		RPGId.Id = ID_None;
-		
 		if (PropertyEntryBox.IsValid())
 		{
 			PropertyEntryBox->Invalidate(EInvalidateWidgetReason::Layout);
@@ -263,7 +301,7 @@ void FRPGIdCustomization::UpdatePropertyEntryBox()
 				}
 
 				// Get the loaded asset
-				URPGPrimaryAsset* LoadedAsset = Cast<URPGPrimaryAsset>(URPGAssetManager::Get().GetPrimaryAssetObject(AssetId));
+				URPGPrimaryAsset* LoadedAsset = URPGPrimaryAsset::ResolveDefinition(URPGAssetManager::Get().GetPrimaryAssetObject(AssetId));
 
 				// Update the weak reference
 				if (LoadedAsset)
@@ -285,7 +323,7 @@ FString FRPGIdCustomization::GetObjectPath() const
 {
 	if (_Asset.IsValid())
 	{
-		return _Asset->GetPathName();
+		return _Asset->GetAssetOwner() ? _Asset->GetAssetOwner()->GetPathName() : FString();
 	}
 
 	return TEXT("");

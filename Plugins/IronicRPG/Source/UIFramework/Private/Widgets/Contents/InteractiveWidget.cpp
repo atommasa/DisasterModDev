@@ -2,6 +2,9 @@
 
 
 #include "Widgets/Contents/InteractiveWidget.h"
+#include "Components/UIControlComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "Widgets/NavigationWidget.h"
 #include "Kismet/GameplayStatics.h"
 #include "Components/Image.h"
 #include "Components/TextBlock.h"
@@ -51,14 +54,34 @@ void UInteractiveWidget::ClearContext()
 
 void UInteractiveWidget::NativeOnMouseEnter(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
 {
+    const APlayerController* Player = GetOwningPlayer();
+    UUIControlComponent* Control = Player ? Player->FindComponentByClass<UUIControlComponent>() : nullptr;
+    if (Control && Control->BlockMouseEnterWhileHidden(InMouseEvent))
+    {
+        return;
+    }
+
     Super::NativeOnMouseEnter(InGeometry, InMouseEvent);
+    if (UNavigationWidget* Owner = NavigationOwner.Get())
+    {
+        const FName Id = Owner->FindNavigationIdForWidget(this);
+        if (!Id.IsNone())
+        {
+            Owner->SetNavigationFocusInternal(Id, false);
+            return;
+        }
+    }
     PlayHover();
 }
 
 void UInteractiveWidget::NativeOnMouseLeave(const FPointerEvent& InMouseEvent)
 {
     Super::NativeOnMouseLeave(InMouseEvent);
-    PlayUnhover();
+    const UNavigationWidget* Owner = NavigationOwner.Get();
+    if (!Owner || Owner->FindNavigationIdForWidget(this).IsNone())
+    {
+        PlayUnhover();
+    }
 }
 
 FReply UInteractiveWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
@@ -86,7 +109,7 @@ void UInteractiveWidget::PlayHover()
 {
     if (HoverAnimation)
     {
-        PlayAnimation(HoverAnimation, 0.0f);
+        PlayAnimationForward(HoverAnimation);
     }
 
     if (HoverSound)
@@ -102,7 +125,7 @@ void UInteractiveWidget::PlayUnhover()
 {
     if (HoverAnimation)
     {
-        PlayAnimation(HoverAnimation, 0.0f, 1, EUMGSequencePlayMode::Reverse);
+        PlayAnimationReverse(HoverAnimation);
     }
 
     OnUnhovered();

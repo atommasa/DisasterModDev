@@ -7,6 +7,9 @@
 
 namespace RPGIdClaimPrivate
 {
+	// Common authoring gates, excluding Release policy and the zero-reference requirement.
+	FRPGIdClaimResult PreflightReferenceRename(const FRPGIdClaimRequest& Request);
+
 	// Full workspace snapshot used by Claim checks and release validation. Loaded values replace disk values.
 	FRPGIdClaimResult ReadOwners(TMap<FSoftObjectPath, FName>& OutOwners);
 

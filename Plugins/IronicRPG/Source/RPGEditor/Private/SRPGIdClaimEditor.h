@@ -7,12 +7,15 @@
 #include "RPGIdReferenceMigrationWorkflow.h"
 #include "Widgets/SCompoundWidget.h"
 
+DECLARE_DELEGATE_RetVal_OneParam(bool, FConfirmRPGIdRename, const FText&);
+
 /** Draft-only UI. All ownership decisions and writes go through the Claim or reference migration workflow modules. */
 class SRPGIdClaimEditor : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SRPGIdClaimEditor) {}
 		SLATE_ARGUMENT(TArray<TWeakObjectPtr<UObject>>, Owners)
+		SLATE_EVENT(FConfirmRPGIdRename, ConfirmRename)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -47,4 +50,5 @@ private:
 	bool bEditing = false;
 	bool bChecked = false;
 	TSharedPtr<class SEditableTextBox> DraftBox;
+	FConfirmRPGIdRename ConfirmRename;
 };

@@ -25,6 +25,10 @@ protected:
 
 	virtual void BindAttributeChangedDelegates(UAbilitySystemComponent* AbilitySystemComponent) override;
 	virtual const FGameplayAttribute GetMaxClampAttribute(const FGameplayAttribute& Attribute) const override;
+	virtual bool IsResourceAttribute(const FGameplayAttribute& Attribute) const override
+	{
+		return Attribute == GetHealthAttribute() || Attribute == GetSpiritEnergyAttribute();
+	}
 
 public: // Combat Attributes
 	UPROPERTY(BlueprintReadOnly, SaveGame, Category = "Attributes|Health")

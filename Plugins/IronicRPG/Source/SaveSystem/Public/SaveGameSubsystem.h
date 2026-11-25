@@ -14,6 +14,7 @@ DECLARE_LOG_CATEGORY_EXTERN(LogSaveSystem, Log, All);
 
 DECLARE_MULTICAST_DELEGATE(FOnSaveGameLoadCompleted);
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnSaveGameLoadFailed, const FString&);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnSaveExtensionsLoaded);
 
 /**
  * USaveSubsystem is a subsystem for managing game saves.
@@ -77,19 +78,48 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Save System")
 	FInstancedStruct GetAutoSaveSlotMetaData() const;
 
+	// Stages a typed payload for the next save. Use a stable key unique to the feature. An empty payload clears the key.
+	UFUNCTION(BlueprintCallable, Category = "Save System|Extensions")
+	void SetSaveExtension(FName ExtensionId, const FInstancedStruct& Data);
+
+	// Returns an empty payload when the current session has no data for this key.
+	UFUNCTION(BlueprintPure, Category = "Save System|Extensions")
+	FInstancedStruct GetSaveExtension(FName ExtensionId) const;
+
+public:
+	UPROPERTY(BlueprintAssignable, Category = "Save System|Extensions")
+	FOnSaveExtensionsLoaded OnSaveExtensionsLoaded;
+
 public:
 	FOnSaveGameLoadCompleted OnSaveGameLoadCompleted;
 	FOnSaveGameLoadFailed OnSaveGameLoadFailed;
 
 	TSet<ISaveable*> PendingSubsystems;
 
+	uint32 GetPendingProviderLoadRequest(ISaveable* Provider) const;
+	bool IsCurrentLoadRequest(uint32 RequestId) const { return RequestId != 0 && RequestId == ActiveLoadRequestId; }
+	bool IsNewGameLoadRequest(uint32 RequestId) const;
+	bool HasCompletedLoadRequest(uint32 RequestId) const;
+	void ReportProviderLoadFailed(ISaveable* Provider, uint32 RequestId, const FString& Diagnostic);
+
 private:
 	void ClearLoadTracking();
 	void HandleSubsystemLoadCompleted(ISaveable* Provider, uint32 LoadRequestId);
+	void CompleteLoad(uint32 LoadRequestId);
+
+private:
+	UPROPERTY(Transient)
+	TMap<FName, FInstancedStruct> SaveExtensions;
+
+	UPROPERTY(Transient)
+	TMap<FName, FInstancedStruct> PendingSaveExtensions;
 
 	// Every LoadGame invocation owns a unique request id. Provider callbacks from an
 	// older request must never be allowed to complete the current request.
 	uint32 ActiveLoadRequestId = 0;
+	uint32 CompletedLoadRequestId = 0;
+	uint32 SlotReadRequestId = 0;
+	bool bNewGameLoadRequest = false;
 	TMap<ISaveable*, FDelegateHandle> LoadCompleteHandles;
     
 protected:

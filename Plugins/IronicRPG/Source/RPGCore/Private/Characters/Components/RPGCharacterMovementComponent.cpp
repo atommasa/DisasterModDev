@@ -21,6 +21,87 @@ URPGCharacterMovementComponent::URPGCharacterMovementComponent()
 	bRunPhysicsWithNoController = true;
 }
 
+void URPGCharacterMovementComponent::RequestDirectMove(const FVector& MoveVelocity, bool bForceMaxSpeed)
+{
+	// Direct path following bypasses the pawn input vector, including airborne air-control requests.
+	bHasDirectMovementInput = !MoveVelocity.IsNearlyZero();
+	Super::RequestDirectMove(MoveVelocity, bForceMaxSpeed);
+}
+
+void URPGCharacterMovementComponent::StopActiveMovement()
+{
+	bHasDirectMovementInput = false;
+	Super::StopActiveMovement();
+}
+
+void URPGCharacterMovementComponent::SetMovementMode(EMovementMode NewMovementMode, uint8 NewCustomMode)
+{
+	if (!CastingMovementLocks.IsEmpty())
+	{
+		// Even an explicit MOVE_None request must survive the final casting release.
+		MovementModeWithoutCasting = NewMovementMode;
+		CustomMovementModeWithoutCasting = NewMovementMode == MOVE_Custom ? NewCustomMode : 0;
+		if (NewMovementMode != MOVE_Walking && NewMovementMode != MOVE_NavWalking) { FinishActionApproach(EAbilityApproachResult::OwnershipLost); }
+		Super::SetMovementMode(MOVE_None);
+		return;
+	}
+
+	Super::SetMovementMode(NewMovementMode, NewCustomMode);
+}
+
+bool URPGCharacterMovementComponent::AcquireCastingMovementLock(UObject* Source, FGuid& OutHandle)
+{
+	if (!IsValid(Source) || OutHandle.IsValid() || bEndingPlay || !IsValid(GetOwner()) || GetOwner()->IsActorBeingDestroyed())
+	{
+		return false;
+	}
+
+	if (CastingMovementLocks.IsEmpty())
+	{
+		MovementModeWithoutCasting = MovementMode;
+		CustomMovementModeWithoutCasting = CustomMovementMode;
+	}
+
+	OutHandle = FGuid::NewGuid();
+	FinishActionApproach(EAbilityApproachResult::OwnershipLost);
+	CastingMovementLocks.Add(OutHandle, Source);
+	// Bypass the external-request path so the temporary restriction never becomes the restore mode.
+	Super::SetMovementMode(MOVE_None);
+	return true;
+}
+
+bool URPGCharacterMovementComponent::ReleaseCastingMovementLock(const UObject* Source, FGuid Handle)
+{
+	const TWeakObjectPtr<UObject>* LockSource = CastingMovementLocks.Find(Handle);
+	if (!LockSource || LockSource->Get() != Source)
+	{
+		return false;
+	}
+
+	if (Handle == ApproachCastingHandle) { FinishActionApproach(EAbilityApproachResult::OwnershipLost); }
+	CastingMovementLocks.Remove(Handle);
+	if (CastingMovementLocks.IsEmpty() && !bEndingPlay && IsValid(GetOwner()) && !GetOwner()->IsActorBeingDestroyed())
+	{
+		// Retire the old snapshot before callbacks can acquire a new lock.
+		const EMovementMode RestoreMode = MovementModeWithoutCasting;
+		const uint8 RestoreCustomMode = CustomMovementModeWithoutCasting;
+		MovementModeWithoutCasting = MOVE_None;
+		CustomMovementModeWithoutCasting = 0;
+		Super::SetMovementMode(RestoreMode, RestoreCustomMode);
+	}
+
+	return true;
+}
+
+void URPGCharacterMovementComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// Teardown must not restore movement or run acquisition callbacks on an ending actor.
+	bEndingPlay = true;
+	FinishActionApproach(EAbilityApproachResult::OwnershipLost);
+	CastingMovementLocks.Reset();
+	Super::EndPlay(EndPlayReason);
+}
+
 void URPGCharacterMovementComponent::InitializeComponent()
 {
 	Super::InitializeComponent();
@@ -44,8 +125,26 @@ void URPGCharacterMovementComponent::UpdateCharacterStateBeforeMovement(float De
 
 void URPGCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
-	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	// Sample before Super consumes input. Both player input and acceleration-based AI paths use this vector.
+	const bool bInputThisTick = !GetPendingInputVector().IsNearlyZero() || bHasDirectMovementInput;
+	bHasDirectMovementInput = false;
+	if (!bEndingPlay && HasValidData() && !ShouldSkipUpdate(DeltaTime) && CharacterOwner->GetLocalRole() != ROLE_SimulatedProxy)
+	{
+		if (bHasMovementInput != bInputThisTick)
+		{
+			bHasMovementInput = bInputThisTick;
+			if (bHasMovementInput) { OnMovementInputStarted.Broadcast(); }
+			else { OnMovementInputStopped.Broadcast(); }
+		}
+	}
 
+	// MOVE_None may discard root motion in Super; reject competing motion before it is consumed.
+	if ((CharacterOwner && CharacterOwner->IsPlayingRootMotion()) || HasRootMotionSources())
+	{
+		FinishActionApproach(EAbilityApproachResult::Unsupported);
+	}
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	TickActionApproach(DeltaTime);
 }
 
 void URPGCharacterMovementComponent::CharacterMove(const FVector& Direction, float Scale)

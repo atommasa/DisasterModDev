@@ -227,6 +227,11 @@ void URPGMiniMapMarkerRenderer::Update(const FMiniMapViewState& View, const FRes
             MarkerView.LayerRelation = Relation(MarkerSheet.LayerId, Sheet.LayerId);
             MarkerView.bPlayerTracked = bPlayerTracked;
             MarkerView.bClampedToEdge = Placement.bIsClampedToEdge;
+            MarkerView.bUsePointRotation = Marker.Point.Data.bUseOwnerRotation
+                && !Marker.Point.Data.WorldTransform.ContainsNaN()
+                && FRPGMapViewportTransform::TryGetNorthUpAngle(
+                    Marker.Point.Data.WorldTransform.Rotator().Yaw,
+                    MarkerView.MarkerRotationDegrees);
             MarkerView.DirectionFromViewCenter = Direction;
             Widget->ApplyMarkerView(MarkerView);
             ++AppliedCount;

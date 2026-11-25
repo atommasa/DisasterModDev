@@ -40,10 +40,11 @@ void URPGAssetManager::ScanRPGAssetTypes()
 	{
 		if (auto* CDO = Cast<URPGPrimaryAsset>(Class->GetDefaultObject()))
 		{
+			if (CDO->GetAssetTypeClass() != Class) { continue; }
 			FName Type = CDO->GetAssetType();
 			check(Type != NAME_None); // Be sure to add DEFINE_ASSET_TYPE in URPGPrimaryAsset child classes
 
-			FString VirtualPath = TEXT("/Game/DataAssets/") / Type.ToString();
+			FString VirtualPath = CDO->UsesBlueprintAssets() ? TEXT("/Game") : TEXT("/Game/DataAssets/") / Type.ToString();
 #if WITH_EDITOR
 			FString PhysicalPath = FPaths::ProjectContentDir() / TEXT("DataAssets") / Type.ToString();
 			if (!FPaths::DirectoryExists(PhysicalPath))
@@ -72,7 +73,9 @@ void URPGAssetManager::ScanRPGAssetTypes()
 				UE_LOG(LogRPGAssetManager, Warning, TEXT("Successfully add type %s with prefix %s!"), *Type.ToString(), *Prefix.ToString());
 			}
 
-			if (!AssetTypeMap.Contains(Type))
+			// Blueprint families use AssetManager's soft base-class configuration; importing their class here can precede module startup.
+			if (CDO->UsesBlueprintAssets()) { AssetTypeMap.Remove(Type); }
+			else if (!AssetTypeMap.FindRef(Type))
 			{
 				AssetTypeMap.Add(Type, Class);
 				UE_LOG(LogRPGAssetManager, Warning, TEXT("Successfully add type %s with class %s!"), *Type.ToString(), *Class->GetName());
@@ -82,7 +85,7 @@ void URPGAssetManager::ScanRPGAssetTypes()
 				CDO->GetAssetType(),
 				*VirtualPath,
 				Class,
-				false,
+				CDO->UsesBlueprintAssets(),
 				false,
 				true
 			);

@@ -9,7 +9,6 @@
 #include "Abilities/AbilityAsset.h"
 #include "Assets/RPGAssetLibrary.h"
 
-UE_DEFINE_GAMEPLAY_TAG_COMMENT(Ability_Input, "Ability.Input", "This tag is used for input to activate the ability.")
 
 URPGAbilitySystemComponent::URPGAbilitySystemComponent(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -17,108 +16,62 @@ URPGAbilitySystemComponent::URPGAbilitySystemComponent(const FObjectInitializer&
 	
 }
 
-void URPGAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag)
+bool URPGAbilitySystemComponent::CanEquipAbilityById(FRPGId AbilityId) const
 {
-	if (!InputTag.IsValid())
-	{
-		return;
-	}
-
-	const EInputRouteResult RouteResult = RouteInputTag(InputTag);
-
-	if (RouteResult == EInputRouteResult::Consumed || RouteResult == EInputRouteResult::Blocked)
-	{
-		return;
-	}
-
-	const FRPGId* InputAbilityId = EquippedAbilities.Find(InputTag);
-	if (!InputAbilityId)
-	{
-		return;
-	}
-
-	const FAbilityData* AbilityData = LearnedAbilities.Find(*InputAbilityId);
-	if (!AbilityData)
-	{
-		return;
-	}
-
-	ABILITYLIST_SCOPE_LOCK();
-
-	FGameplayAbilitySpec* FoundSpec = FindAbilitySpecFromHandle(AbilityData->AbilitySpecHandle);
-
-	if (!FoundSpec || !FoundSpec->Ability)
-	{
-		return;
-	}
-
-	FoundSpec->InputPressed = true;
-
-	if (FoundSpec->IsActive())
-	{
-		AbilitySpecInputPressed(*FoundSpec);
-
-		return;
-	}
-
-	TryActivateAbility(FoundSpec->Handle);
+	FAbilityData Data;
+	return FindAbilityDataById(AbilityId, Data) && IsValid(Data.AbilityAsset) && Data.AbilityAsset->GetbCanBeEquipped();
 }
 
-void URPGAbilitySystemComponent::AbilityInputTagReleased(const FGameplayTag& InputTag)
+bool URPGAbilitySystemComponent::CanUseAbilityByAI(FRPGId AbilityId) const
 {
-	if (!InputTag.IsValid())
-	{
-		return;
-	}
-	
-	const FRPGId* InputAbilityId = EquippedAbilities.Find(InputTag);
-	if (!InputAbilityId)
-	{
-		return;
-	}
-
-	const FAbilityData* AbilityData = LearnedAbilities.Find(*InputAbilityId);
-	if (!AbilityData)
-	{
-		return;
-	}
-
-	ABILITYLIST_SCOPE_LOCK();
-
-	FGameplayAbilitySpec* FoundSpec = FindAbilitySpecFromHandle(AbilityData->AbilitySpecHandle);
-
-	if (!FoundSpec || !FoundSpec->Ability)
-	{
-		return;
-	}
-
-	FoundSpec->InputPressed = false;
-
-	if (!FoundSpec->IsActive())
-	{
-		return;
-	}
-
-	if (FoundSpec->Ability->bReplicateInputDirectly && !IsOwnerActorAuthoritative())
-	{
-		ServerSetInputReleased(FoundSpec->Handle);
-	}
-
-	AbilitySpecInputReleased(*FoundSpec);
-
-	const TArray<UGameplayAbility*> Instances = FoundSpec->GetAbilityInstances();
-
-	const FGameplayAbilityActivationInfo& ActivationInfo =
-		Instances.IsEmpty()
-		? FoundSpec->ActivationInfo
-		: Instances.Last()->GetCurrentActivationInfoRef();
-
-	InvokeReplicatedEvent(
-		EAbilityGenericReplicatedEvent::InputReleased,
-		FoundSpec->Handle,
-		ActivationInfo.GetActivationPredictionKey()
-	);
+	FAbilityData Data;
+	return FindAbilityDataById(AbilityId, Data) && IsValid(Data.AbilityAsset) && Data.AbilityAsset->GetbCanBeUsedByAI();
 }
+
+bool URPGAbilitySystemComponent::FindAbilityDataById(FRPGId AbilityId, FAbilityData& OutAbilityData) const
+{
+	OutAbilityData = FAbilityData();
+	if (!AbilityId.IsValid()) { return false; }
+	const FAbilityData* Data = LearnedAbilities.Find(AbilityId);
+	if (!Data || !FindAbilitySpecFromHandle(Data->AbilitySpecHandle)) { return false; }
+	OutAbilityData = *Data;
+	return true;
+}
+
+TArray<URPGGameplayAbility*> URPGAbilitySystemComponent::GetAbilityInstancesById(FRPGId AbilityId, bool bOnlyActive) const
+{
+	TArray<URPGGameplayAbility*> Result;
+	FAbilityData Data;
+	if (!FindAbilityDataById(AbilityId, Data)) { return Result; }
+	const FGameplayAbilitySpec* Spec = FindAbilitySpecFromHandle(Data.AbilitySpecHandle);
+	if (!Spec) { return Result; }
+	for (UGameplayAbility* Instance : Spec->GetAbilityInstances())
+	{
+		URPGGameplayAbility* RPGAbility = Cast<URPGGameplayAbility>(Instance);
+		if (IsValid(RPGAbility) && !RPGAbility->HasAnyFlags(RF_ClassDefaultObject) && (!bOnlyActive || RPGAbility->IsActive()))
+		{
+			Result.AddUnique(RPGAbility);
+		}
+	}
+	return Result;
+}
+
+bool URPGAbilitySystemComponent::IsAbilityActiveById(FRPGId AbilityId) const
+{
+	FAbilityData Data;
+	if (!FindAbilityDataById(AbilityId, Data)) { return false; }
+	const FGameplayAbilitySpec* Spec = FindAbilitySpecFromHandle(Data.AbilitySpecHandle);
+	return Spec && Spec->IsActive();
+}
+FGameplayTag URPGAbilitySystemComponent::ConsumeActivationInputTag(FGameplayAbilitySpecHandle Handle)
+{
+	if (PendingInputActivation.Spec != Handle) { return FGameplayTag(); }
+	const FGameplayTag Result = PendingInputActivation.InputTag;
+	PendingInputActivation = FInputActivationContext();
+	return Result;
+}
+
+
 
 ABaseCharacter* URPGAbilitySystemComponent::GetBaseCharacterOwner() const
 {
@@ -147,9 +100,10 @@ void URPGAbilitySystemComponent::LearnAbility(const FAbilityData& AbilityData, T
 	UE_LOG(LogTemp, Display, TEXT("URPGAbilitySystemComponent::LearnAbility - %s is learning ability: %s"),
 		*GetBaseCharacterOwner()->GetName(), *AbilityData.AbilityId.ToString());
 
+	const uint32 Generation = AbilityLearnGeneration;
 	// Asynchronously load the AbilityAsset
 	TSharedPtr<FStreamableHandle> Handle = URPGAssetLibrary::LoadAssetByRPGIdAsync(AbilityData.AbilityId, { "Ability", "UI" },
-		[WeakThis = MakeWeakObjectPtr(this), AbilityData, OnLearnedCallback](URPGPrimaryAsset* Asset)
+		[WeakThis = MakeWeakObjectPtr(this), AbilityData, OnLearnedCallback, Generation](URPGPrimaryAsset* Asset)
 		{
 			if (!WeakThis.IsValid())
 			{
@@ -157,9 +111,16 @@ void URPGAbilitySystemComponent::LearnAbility(const FAbilityData& AbilityData, T
 				return;
 			}
 
+			ABaseCharacter* Character = Cast<ABaseCharacter>(WeakThis->GetOwner());
+			if (WeakThis->AbilityLearnGeneration != Generation || !Character || Character->HasCharacterEndedPlay() || Character->IsActorBeingDestroyed())
+			{
+				return;
+			}
 			WeakThis->OnLearnedAbility(Cast<UAbilityAsset>(Asset), AbilityData);
 
-			OnLearnedCallback(AbilityData);
+			FAbilityData Learned;
+			WeakThis->FindAbilityDataById(AbilityData.AbilityId, Learned);
+			OnLearnedCallback(Learned);
 		});
 }
 
@@ -191,11 +152,12 @@ void URPGAbilitySystemComponent::LearnAbilities(const TArray<FAbilityData>& Abil
 			*GetBaseCharacterOwner()->GetName(), *AbilityData.AbilityId.ToString());
 	}
 
+	const uint32 Generation = AbilityLearnGeneration;
 	TArray<FRPGId> AbilityIdsToLoad;
 	AbilitiesToLearn.GetKeys(AbilityIdsToLoad);
 
 	TSharedPtr<FStreamableHandle> Handle = URPGAssetLibrary::LoadAssetArrayByRPGIdsAsync(AbilityIdsToLoad, {"Ability", "UI"}, 
-		[WeakThis = MakeWeakObjectPtr(this), AbilitiesToLearn, OnLearnedCallback](TArray<URPGPrimaryAsset*> Assets)
+		[WeakThis = MakeWeakObjectPtr(this), AbilitiesToLearn, OnLearnedCallback, Generation](TArray<URPGPrimaryAsset*> Assets)
 		{
 			if (!WeakThis.IsValid())
 			{
@@ -203,19 +165,37 @@ void URPGAbilitySystemComponent::LearnAbilities(const TArray<FAbilityData>& Abil
 				return;
 			}
 
+			ABaseCharacter* Character = Cast<ABaseCharacter>(WeakThis->GetOwner());
+			if (WeakThis->AbilityLearnGeneration != Generation || !Character || Character->HasCharacterEndedPlay() || Character->IsActorBeingDestroyed())
+			{
+				return;
+			}
 			for (URPGPrimaryAsset* Asset : Assets)
 			{
+				if (WeakThis->AbilityLearnGeneration != Generation || Character->HasCharacterEndedPlay() || Character->IsActorBeingDestroyed())
+				{
+					return;
+				}
 				WeakThis->OnLearnedAbility(Cast<UAbilityAsset>(Asset), AbilitiesToLearn[Asset->GetId()]);
 			}
 
 			TArray<FAbilityData> LearnedAbilitiesData;
-			AbilitiesToLearn.GenerateValueArray(LearnedAbilitiesData);
+			for (const auto& Pair : AbilitiesToLearn)
+			{
+				FAbilityData Learned;
+				if (WeakThis->FindAbilityDataById(Pair.Key, Learned)) { LearnedAbilitiesData.Add(Learned); }
+			}
 			OnLearnedCallback(LearnedAbilitiesData);
 		});
 }
 
 void URPGAbilitySystemComponent::UnlearnAbility(const FRPGId& AbilityId)
 {
+	if (!IsOwnerActorAuthoritative() || IsInnateAbilityById(AbilityId)) { return; }
+	for (auto It = EquippedAbilities.CreateIterator(); It; ++It)
+	{
+		if (It.Value() == AbilityId) { It.RemoveCurrent(); }
+	}
 	const FGameplayAbilitySpecHandle& SpecHandle = LearnedAbilities.FindRef(AbilityId).AbilitySpecHandle;
 	if (SpecHandle.IsValid())
 	{
@@ -234,12 +214,42 @@ void URPGAbilitySystemComponent::UnlearnAbility(const FRPGId& AbilityId)
 	}
 }
 
+bool URPGAbilitySystemComponent::IsInnateAbilityById(FRPGId AbilityId) const
+{
+	const ABaseCharacter* Character = GetBaseCharacterOwner();
+	FAbilityData Definition;
+	return Character && Character->FindInnateAbility(AbilityId, Definition);
+}
+
+bool URPGAbilitySystemComponent::SetAbilityLevelById(FRPGId AbilityId, int32 Level)
+{
+	if (!IsOwnerActorAuthoritative() || Level < 1 || IsInnateAbilityById(AbilityId)) { return false; }
+	FAbilityData* Data = LearnedAbilities.Find(AbilityId);
+	FGameplayAbilitySpec* Spec = Data ? FindAbilitySpecFromHandle(Data->AbilitySpecHandle) : nullptr;
+	if (!Spec) { return false; }
+	Data->Level = Level;
+	Spec->Level = Level;
+	MarkAbilitySpecDirty(*Spec);
+	return true;
+}
+
 void URPGAbilitySystemComponent::UnlearnAllAbilities()
 {
-	ClearAllAbilities();
+	if (!IsOwnerActorAuthoritative()) { return; }
+	++AbilityLearnGeneration;
+	TArray<FRPGId> Ids;
+	LearnedAbilities.GetKeys(Ids);
+	for (const FRPGId& Id : Ids) { UnlearnAbility(Id); }
+	PendingLearnedAbilities.Empty();
+}
 
-	// Clear learned abilities list
+void URPGAbilitySystemComponent::ResetAbilitiesForCharacterData()
+{
+	++AbilityLearnGeneration;
+	ClearAllAbilities();
 	LearnedAbilities.Empty();
+	PendingLearnedAbilities.Empty();
+	EquippedAbilities.Empty();
 }
 
 bool URPGAbilitySystemComponent::HasLearnedAbility(const FRPGId& AbilityId) const
@@ -261,7 +271,7 @@ bool URPGAbilitySystemComponent::HasLearnedAbilityWithTags(const FGameplayTagCon
 	return false;
 }
 
-bool URPGAbilitySystemComponent::TryActivateAbilityById(const FRPGId& AbilityId, bool bAllowRemoteActivation)
+bool URPGAbilitySystemComponent::TryActivateAbilityById(FRPGId AbilityId, bool bAllowRemoteActivation)
 {
 	const FGameplayAbilitySpecHandle& SpecHandle = LearnedAbilities.FindRef(AbilityId).AbilitySpecHandle;
 	if (SpecHandle.IsValid())
@@ -275,12 +285,17 @@ bool URPGAbilitySystemComponent::TryActivateAbilityById(const FRPGId& AbilityId,
 	}
 }
 
-void URPGAbilitySystemComponent::EquipAbilityById(const FRPGId& AbilityId, const FGameplayTag& InputTag)
+void URPGAbilitySystemComponent::EquipAbilityById(FRPGId AbilityId, const FGameplayTag& InputTag)
 {
+	if (!InputTag.IsValid() || !CanEquipAbilityById(AbilityId))
+	{
+		UE_LOG(LogTemp, Display, TEXT("EquipAbilityById: invalid input slot or ability is not equippable: %s"), *AbilityId.ToString());
+		return;
+	}
 	if (FGameplayAbilitySpec* FoundSpec = FindAbilitySpecFromHandle(LearnedAbilities.FindRef(AbilityId).AbilitySpecHandle))
 	{
 		// Remove all input tags
-		const FGameplayTagContainer& InputChildTags = FoundSpec->DynamicAbilityTags.Filter(FGameplayTagContainer(Ability_Input));
+		const FGameplayTagContainer& InputChildTags = FoundSpec->DynamicAbilityTags.Filter(FGameplayTagContainer(Input_Root));
 		FoundSpec->DynamicAbilityTags.RemoveTags(InputChildTags);
 
 		// Add input tag
@@ -305,7 +320,7 @@ void URPGAbilitySystemComponent::UnequipAbilityByInputId(const FGameplayTag& Inp
 	if (FGameplayAbilitySpec* FoundSpec = FindAbilitySpecFromHandle(LearnedAbilities.FindRef(AbilityId).AbilitySpecHandle))
 	{
 		// Remove all input tags
-		const FGameplayTagContainer& InputChildTags = FoundSpec->DynamicAbilityTags.Filter(FGameplayTagContainer(Ability_Input));
+		const FGameplayTagContainer& InputChildTags = FoundSpec->DynamicAbilityTags.Filter(FGameplayTagContainer(Input_Root));
 		FoundSpec->DynamicAbilityTags.RemoveTags(InputChildTags);
 
 		// Mark the ability spec as dirty to ensure it replicates to clients
@@ -352,6 +367,14 @@ void URPGAbilitySystemComponent::OnLearnedAbility(UAbilityAsset* AbilityAsset, c
 	}
 
 	FAbilityData NewAbilityData = AbilityData;
+	FAbilityData Innate;
+	if (const ABaseCharacter* Character = GetBaseCharacterOwner(); Character && Character->FindInnateAbility(AbilityData.AbilityId, Innate))
+	{
+		NewAbilityData.Level = Innate.Level;
+		NewAbilityData.bSaveToCharacterData = false;
+	}
+	else { NewAbilityData.bSaveToCharacterData = true; }
+
 
 	if (NewAbilityData.Level <= 0)
 	{
@@ -386,80 +409,6 @@ void URPGAbilitySystemComponent::OnLearnedAbility(UAbilityAsset* AbilityAsset, c
 
 	UE_LOG(LogTemp, Display, TEXT("URPGAbilitySystemComponent::LearnAbility - %s learned ability: %s at level %d"),
 		*GetBaseCharacterOwner()->GetName(), *AbilityAsset->GetId().ToString(), NewAbilityData.Level);
-}
-
-FDelegateHandle URPGAbilitySystemComponent::RegisterInputTagListener(UObject* Owner, FInputTagListener Listener, int32 Priority)
-{
-	check(Owner);
-
-	const FDelegateHandle NewHandle = FDelegateHandle(FDelegateHandle::GenerateNewHandle);
-
-	FInputTagListenerEntry NewEntry;
-	NewEntry.Handle = NewHandle;
-	NewEntry.Owner = Owner;
-	NewEntry.Priority = Priority;
-	NewEntry.Listener = MoveTemp(Listener);
-
-	InputTagListeners.Add(MoveTemp(NewEntry));
-
-	InputTagListeners.Sort(
-		[](const FInputTagListenerEntry& A,
-			const FInputTagListenerEntry& B)
-		{
-			return A.Priority > B.Priority;
-		});
-
-	return NewHandle;
-}
-
-void URPGAbilitySystemComponent::UnregisterInputTagListener(FDelegateHandle Handle)
-{
-	InputTagListeners.RemoveAll(
-		[Handle](const FInputTagListenerEntry& Entry)
-		{
-			return Entry.Handle == Handle;
-		});
-}
-
-EInputRouteResult URPGAbilitySystemComponent::RouteInputTag(const FGameplayTag & InputTag)
-{
-	UE_LOG(
-		LogTemp,
-		Warning,
-		TEXT("[InputRouter] Route %s, ListenerCount=%d"),
-		*InputTag.ToString(),
-		InputTagListeners.Num()
-	);
-
-	InputTagListeners.RemoveAll([](const FInputTagListenerEntry& Entry)
-		{
-			return !Entry.Owner.IsValid() || !Entry.Listener.IsBound();
-		});
-
-	TArray<FInputTagListener> Listeners;
-	Listeners.Reserve(InputTagListeners.Num());
-
-	for (const FInputTagListenerEntry& Entry : InputTagListeners)
-	{
-		Listeners.Add(Entry.Listener);
-	}
-
-	for (const FInputTagListener& Listener : Listeners)
-	{
-		if (!Listener.IsBound())
-		{
-			continue;
-		}
-
-		const EInputRouteResult Result = Listener.Execute(InputTag);
-
-		if (Result != EInputRouteResult::PassThrough)
-		{
-			return Result;
-		}
-	}
-
-	return EInputRouteResult::PassThrough;
 }
 
 UGameplayAbility* URPGAbilitySystemComponent::CreateNewInstanceOfAbility(FGameplayAbilitySpec& Spec, const UGameplayAbility* Ability)

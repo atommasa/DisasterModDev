@@ -7,6 +7,8 @@ public class RPGEditor : ModuleRules
 	public RPGEditor(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = ModuleRules.PCHUsageMode.UseExplicitOrSharedPCHs;
+		// Keep file-local helpers isolated from other translation units.
+		bUseUnity = false;
 
         PublicIncludePaths.AddRange(
 			new string[] {
@@ -42,12 +44,19 @@ public class RPGEditor : ModuleRules
                 "InputCore",
                 "PropertyEditor",
                 "StructUtilsEditor",
+                "StateTreeModule",
+                "StateTreeEditorModule",
+                "PropertyBindingUtils",
+                "GameplayTags",
+                "AIModule",
+                "GameplayStateTreeModule",
                 "UnrealEd",
                 "AssetTools",
                 "AssetRegistry",
                 "DataValidation",
                 "AdvancedPreviewScene",
                 "KismetWidgets",
+				"Kismet",
 				"EditorStyle",
                 "GraphEditor",
 				"BlueprintGraph",

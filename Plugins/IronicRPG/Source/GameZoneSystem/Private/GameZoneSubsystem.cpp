@@ -25,6 +25,7 @@
 #include "Maps/GameZoneMapResolver.h"
 #include "Async/Async.h"
 #include "Engine/AssetManager.h"
+#include "Engine/Engine.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/Texture2D.h"
 #include "UObject/StrongObjectPtr.h"
@@ -183,6 +184,7 @@ void UGameZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UGameZoneSubsystem::Deinitialize()
 {
+	ResetArrival();
 	if (PostGarbageCollectHandle.IsValid())
 	{
 		FCoreUObjectDelegates::GetPostGarbageCollect().Remove(PostGarbageCollectHandle);
@@ -239,22 +241,26 @@ void UGameZoneSubsystem::EnterGameZone(const FGameZoneContext& NewContext, TDele
 		return;
 	}
 
-	PendingContext = NewContext;
-
 	BeginZoneTravel(NewContext, MoveTemp(Completion));
 }
 
 void UGameZoneSubsystem::HandlePostSeamlessTravel()
 {
-	if (!bIsTravelling)
+	UWorld* World = GetWorld();
+	if (!bIsTravelling || bCompletingTravel || !World || PendingTravelMap.IsEmpty() ||
+		UWorld::RemovePIEPrefix(World->GetOutermost()->GetName()) != PendingTravelMap)
 	{
 		return;
 	}
 
-	GetWorld()->GetTimerManager().SetTimerForNextTick(
-		FTimerDelegate::CreateWeakLambda(this, [this]()
+	const FGuid ArrivalId = PendingArrival.ArrivalId;
+	World->GetTimerManager().SetTimerForNextTick(
+		FTimerDelegate::CreateWeakLambda(this, [this, ArrivalId, WeakWorld = TWeakObjectPtr<UWorld>(World)]()
 			{
-				CompleteZoneTravel();
+				if (PendingArrival.ArrivalId == ArrivalId && WeakWorld.IsValid() && GetWorld() == WeakWorld.Get())
+				{
+					CompleteZoneTravel();
+				}
 			})
 	);
 }
@@ -308,16 +314,27 @@ FTransform UGameZoneSubsystem::ResolveEntryTransform() const
 	return FTransform::Identity;
 }
 
-TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(const FGameZoneContext& NewContext, TDelegate<void()> Completion)
+TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(FGameZoneContext NewContext, TDelegate<void()> Completion,
+	EGameZoneArrivalReason Reason, uint32 SaveRequestId)
 {
-	if (IsTravelling())
+	if (IsTravelling() || !NewContext.ZoneId.IsValid())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[GameZone] Travel request rejected because another travel is active."));
+		const FString Diagnostic = IsTravelling() ? TEXT("Another travel is active.") : TEXT("The destination ZoneId is invalid.");
+		UE_LOG(LogTemp, Warning, TEXT("[GameZone] Travel request rejected. %s"), *Diagnostic);
+		if (auto* Save = GetGameInstance()->GetSubsystem<USaveGameSubsystem>())
+		{
+			Save->ReportProviderLoadFailed(this, SaveRequestId, Diagnostic);
+		}
 		co_return;
 	}
 
+	ResetArrival();
 	bIsTravelling = true;
-
+	const FGuid ArrivalId = FGuid::NewGuid();
+	PendingArrival.ArrivalId = ArrivalId;
+	PendingArrival.Context = NewContext;
+	PendingArrival.Reason = Reason;
+	ArrivalSaveRequestId = SaveRequestId;
 	PendingContext = NewContext;
 	PendingTravelCompletion = MoveTemp(Completion);
 
@@ -333,6 +350,7 @@ TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(const FGameZoneContext& NewC
 	}
 
 	const auto Result = co_await URPGAssetLibrary::LoadAssetByRPGIdAsync<UGameZoneAsset>(NewContext.ZoneId, { "World" });
+	if (PendingArrival.ArrivalId != ArrivalId) { co_return; }
 	CurrentAsset = Result.Value;
 
 	if (!Result.IsSuccess() || Result.Value == nullptr)
@@ -347,7 +365,7 @@ TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(const FGameZoneContext& NewC
 		co_return;
 	}
 
-	const FString& DestinationMap = Result.Value->GetLevelToLoad().ToSoftObjectPath().GetLongPackageName();
+	PendingTravelMap = Result.Value->GetLevelToLoad().ToSoftObjectPath().GetLongPackageName();
 
 	if (UCharacterSubsystem* CharacterSubsystem = GetGameInstance()->GetSubsystem<UCharacterSubsystem>())
 	{
@@ -361,9 +379,10 @@ TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(const FGameZoneContext& NewC
 		co_return;
 	}
 
+	if (GEngine) { GEngine->OnTravelFailure().AddUObject(this, &UGameZoneSubsystem::HandleArrivalTravelFailed); }
+	const FString DestinationMap = PendingTravelMap;
 	const bool bStarted = World->ServerTravel(DestinationMap, true, false);
-
-	if (!bStarted)
+	if (!bStarted && PendingArrival.ArrivalId == ArrivalId)
 	{
 		FailZoneTravel(FString::Printf(TEXT("ServerTravel failed: %s"), *DestinationMap));
 	}
@@ -373,6 +392,9 @@ TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(const FGameZoneContext& NewC
 
 TRPGCoroutine<> UGameZoneSubsystem::CompleteZoneTravel()
 {
+	if (!bIsTravelling || bCompletingTravel || !PendingArrival.ArrivalId.IsValid()) { co_return; }
+	bCompletingTravel = true;
+	const FGuid ArrivalId = PendingArrival.ArrivalId;
 	UE_LOG(
 		LogTemp,
 		Warning,
@@ -402,11 +424,29 @@ TRPGCoroutine<> UGameZoneSubsystem::CompleteZoneTravel()
 		Warning,
 		TEXT("[RPGFlow] Travel: Waiting for party"));
 
-	co_await CharacterSubsystem->SpawnPartyMembersCoreAsync(
+	const auto Result = co_await CharacterSubsystem->SpawnPartyMembersCoreAsync(
 		DestinationTransform.GetLocation(),
 		DestinationTransform.Rotator(),
 		ESpawnPartyMode::KeepControlSameCharacter
 	);
+	if (PendingArrival.ArrivalId != ArrivalId) { co_return; }
+	if (GetWorld() != World || !Result.IsSuccess())
+	{
+		FailZoneTravel(TEXT("The destination party failed to initialize."));
+		co_return;
+	}
+	auto* PlayerController = UGameplayStatics::GetPlayerController(World, 0);
+	auto* PlayerPawn = CharacterSubsystem->GetPlayerCharacter();
+	if (!IsValid(PlayerController) || !IsValid(PlayerPawn) ||
+		PlayerPawn->GetWorld() != World || PlayerController->GetPawn() != PlayerPawn)
+	{
+		FailZoneTravel(TEXT("The destination controller has not possessed the party's player pawn."));
+		co_return;
+	}
+	ArrivalWorld = World;
+	ArrivalController = PlayerController;
+	ArrivalPawn = PlayerPawn;
+	WatchArrivalReadiness();
 
 	UE_LOG(
 		LogTemp,
@@ -424,6 +464,8 @@ TRPGCoroutine<> UGameZoneSubsystem::CompleteZoneTravel()
 	}
 
 	bIsTravelling = false;
+	bCompletingTravel = false;
+	TryPublishArrival();
 
 	UE_LOG(
 		LogTemp,
@@ -435,10 +477,18 @@ TRPGCoroutine<> UGameZoneSubsystem::CompleteZoneTravel()
 
 void UGameZoneSubsystem::FailZoneTravel(const FString& Reason)
 {
+	const uint32 FailedSaveRequestId = ArrivalSaveRequestId;
+	ResetArrival();
 	CurrentAsset = nullptr;
 
 	bIsTravelling = false;
+	bCompletingTravel = false;
 	PendingTravelCompletion = nullptr;
+	if (auto* Loading = GetGameInstance()->GetSubsystem<ULoadingScreenSubsystem>()) { Loading->StopLoadingScreen(); }
+	if (auto* Save = GetGameInstance()->GetSubsystem<USaveGameSubsystem>())
+	{
+		Save->ReportProviderLoadFailed(this, FailedSaveRequestId, Reason);
+	}
 
 	UE_LOG(LogTemp, Error, TEXT("[GameZone] %s"), *Reason);
 }
@@ -1402,6 +1452,13 @@ void UGameZoneSubsystem::SaveDataTo(FInstancedStruct& SaveData)
 
 void UGameZoneSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 {
+	auto* Save = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveGameSubsystem>() : nullptr;
+	const uint32 SaveRequestId = Save ? Save->GetPendingProviderLoadRequest(this) : 0;
+	if (SaveRequestId && IsTravelling())
+	{
+		Save->ReportProviderLoadFailed(this, SaveRequestId, TEXT("Cannot load a game while a zone travel is active."));
+		return;
+	}
 	FGameZoneContext ContextToLoad;
 	const FGameZoneSaveModule* ZoneSave = SaveData.GetPtr<FGameZoneSaveModule>();
 	if (ZoneSave)
@@ -1459,10 +1516,11 @@ void UGameZoneSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 		ContextToLoad = Settings->DefaultGameZoneContext;
 	}
 
-	EnterGameZone(ContextToLoad, TDelegate<void()>::CreateWeakLambda(this, [this]()
+	const bool bNewGame = SaveRequestId ? Save->IsNewGameLoadRequest(SaveRequestId) : !ZoneSave;
+	BeginZoneTravel(ContextToLoad, TDelegate<void()>::CreateWeakLambda(this, [this]()
 		{
 			LoadCompleteDelegate.Broadcast();
-		}));
+		}), bNewGame ? EGameZoneArrivalReason::NewGame : EGameZoneArrivalReason::LoadSave, SaveRequestId);
 }
 
 FSimpleMulticastDelegate& UGameZoneSubsystem::OnLoadComplete()

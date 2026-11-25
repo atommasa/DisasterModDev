@@ -7,12 +7,17 @@
 #include "Abilities/RPGGameplayAbility.h"
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
 #include "Characters/BaseCharacter.h"
+#include "Targeting/AbilityTask_AimAtActionTarget.h"
+#include "Targeting/AbilityTask_ApproachActionTarget.h"
+#include "Targeting/AbilityTask_MeleeContactWindow.h"
 
 UAbilityTask_PlayPhaseAndWait* UAbilityTask_PlayPhaseAndWait::PlayPhaseAndWaitProxy(
 	UGameplayAbility* OwningAbility,
 	FName TaskInstanceName,
 	int32 Index,
-	FPhaseComboInputSettings InComboInputSettings)
+	FPhaseComboInputSettings InComboInputSettings,
+	bool bInOverridePlaybackSettings,
+	FCharacterAnimEntry InPlaybackSettings)
 {
 	UAbilityTask_PlayPhaseAndWait* NewTask = NewAbilityTask<UAbilityTask_PlayPhaseAndWait>(
 		OwningAbility,
@@ -20,6 +25,8 @@ UAbilityTask_PlayPhaseAndWait* UAbilityTask_PlayPhaseAndWait::PlayPhaseAndWaitPr
 
 	NewTask->PhaseIndex = Index;
 	NewTask->ComboSettings = MoveTemp(InComboInputSettings);
+	NewTask->bOverridePlaybackSettings = bInOverridePlaybackSettings;
+	NewTask->PlaybackSettings = MoveTemp(InPlaybackSettings);
 
 	return NewTask;
 }
@@ -63,16 +70,12 @@ void UAbilityTask_PlayPhaseAndWait::Activate()
 		return;
 	}
 
-	PlayMontageTask = UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
-		Ability,
-		FName(FString::Printf(TEXT("PlayPhaseAndWait_MontageTask_%d"), PhaseIndex)),
-		OutputStruct.Montage.Get(),
-		OutputStruct.PlayRate,
-		OutputStruct.StartSection,
-		OutputStruct.bStopWhenAbilityEnds,
-		OutputStruct.AnimRootMotionTranslationScale,
-		OutputStruct.StartTimeSeconds,
-		OutputStruct.bAllowInterruptAfterBlendOut);
+	if (Ability && (Ability->GetName().Contains(TEXT("GA_Death")) || Ability->GetName().Contains(TEXT("GA_HitReact"))))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[DEBUG-DEATH-20261015] PhaseStart Owner=%s Ability=%s Task=%p Montage=%s"),
+			*GetNameSafe(Ability->GetAvatarActorFromActorInfo()), *Ability->GetName(), this, *GetNameSafe(OutputStruct.Montage.Get()));
+	}
+	PlayMontageTask = CreateMontageTask(OutputStruct);
 
 	if (!PlayMontageTask)
 	{
@@ -85,8 +88,42 @@ void UAbilityTask_PlayPhaseAndWait::Activate()
 	// Register before the montage is activated. A notify near time zero must not
 	// be missed because its Gameplay Event callback was registered too late.
 	RegisterGameplayEventCallbacks();
+	StartPhaseTargeting(*RPGAbility);
 
+	if (!RPGAbility->IsActive() || bIsFinishing || GetState() == EGameplayTaskState::Finished) { return; }
 	PlayMontageTask->ReadyForActivation();
+}
+
+void UAbilityTask_PlayPhaseAndWait::StartPhaseTargeting(URPGGameplayAbility& RPGAbility)
+{
+	if (bPhaseTargetingStarted || bIsFinishing || GetState() == EGameplayTaskState::Finished) { return; }
+	bPhaseTargetingStarted = true;
+	RPGAbility.BeginActionTargetingPhase(this);
+	PhaseAimTask = RPGAbility.StartActionTargetAim();
+	PhaseApproachTask = RPGAbility.StartActionTargetApproach();
+	PhaseContactTask = RPGAbility.StartActionTargetContact();
+}
+
+UAbilityTask_PlayMontageAndWait* UAbilityTask_PlayPhaseAndWait::CreateMontageTask(const FCharacterAnimEntry& Entry)
+{
+	const FCharacterAnimEntry& Settings = bOverridePlaybackSettings ? PlaybackSettings : Entry;
+	// This outer task waits through blend out, so a later interruption must still be terminal.
+	// Combo handoff already retires the old inner task before replacing its montage.
+	return UAbilityTask_PlayMontageAndWait::CreatePlayMontageAndWaitProxy(
+		Ability, FName(FString::Printf(TEXT("PlayPhaseAndWait_MontageTask_%d"), PhaseIndex)),
+		Entry.Montage.Get(), Settings.PlayRate, Settings.StartSection, Entry.bStopWhenAbilityEnds,
+		Settings.AnimRootMotionTranslationScale, Settings.StartTimeSeconds, true);
+}
+bool UAbilityTask_PlayPhaseAndWait::CommitComboTransition()
+{
+	if (bIsFinishing || GetState() == EGameplayTaskState::Finished || !bIsResolvingComboTransition
+		|| !BufferedComboInputTag.IsValid() || !ShouldBroadcastAbilityTaskDelegates())
+	{
+		return false;
+	}
+
+	FinishTask(EPhaseTaskResult::ComboTransition, false);
+	return true;
 }
 
 void UAbilityTask_PlayPhaseAndWait::ExternalCancel()
@@ -115,6 +152,12 @@ FString UAbilityTask_PlayPhaseAndWait::GetDebugString() const
 
 void UAbilityTask_PlayPhaseAndWait::OnDestroy(bool AbilityEnded)
 {
+	if (PhaseApproachTask.IsValid()) { PhaseApproachTask->EndTask(); }
+	PhaseApproachTask.Reset();
+	if (PhaseContactTask.IsValid()) { PhaseContactTask->EndTask(); }
+	PhaseContactTask.Reset();
+	if (PhaseAimTask.IsValid()) { PhaseAimTask->EndTask(); }
+	PhaseAimTask.Reset();
 	// All callbacks/listeners must be disconnected first. In particular, an
 	// input listener must never survive a phase that was interrupted or replaced.
 	UnregisterComboInputListener();
@@ -139,12 +182,31 @@ void UAbilityTask_PlayPhaseAndWait::FinishTask(EPhaseTaskResult Result, bool bSt
 	}
 
 	bIsFinishing = true;
+	if (PhaseApproachTask.IsValid()) { PhaseApproachTask->EndTask(); }
+	PhaseApproachTask.Reset();
+	if (PhaseContactTask.IsValid()) { PhaseContactTask->EndTask(); }
+	PhaseContactTask.Reset();
+	if (PhaseAimTask.IsValid()) { PhaseAimTask->EndTask(); }
+	PhaseAimTask.Reset();
+	if (Ability && (Ability->GetName().Contains(TEXT("GA_Death")) || Ability->GetName().Contains(TEXT("GA_HitReact"))))
+	{
+		UE_LOG(LogTemp, Display, TEXT("[DEBUG-DEATH-20261015] PhaseFinish Owner=%s Ability=%s Task=%p Result=%d Broadcast=%d"),
+			*GetNameSafe(Ability->GetAvatarActorFromActorInfo()), *Ability->GetName(), this,
+			static_cast<int32>(Result), ShouldBroadcastAbilityTaskDelegates());
+	}
 
 	// Must happen before ExternalCancel() on the inner montage task, otherwise
 	// OnCancelled can re-enter this outer task and recurse into EndTask().
 	UnregisterComboInputListener();
 	UnregisterGameplayEventCallbacks();
 	UnbindInnerTaskDelegates();
+
+	// Retire the previous montage task without cancelling the ability or stopping
+	// the montage. The caller starts its replacement immediately after committing.
+	if (Result == EPhaseTaskResult::ComboTransition && PlayMontageTask)
+	{
+		PlayMontageTask->EndTask();
+	}
 
 	if (bStopInnerTask)
 	{
@@ -165,6 +227,9 @@ void UAbilityTask_PlayPhaseAndWait::FinishTask(EPhaseTaskResult Result, bool bSt
 
 		case EPhaseTaskResult::Cancelled:
 			OnCancelled.Broadcast({});
+			break;
+
+		case EPhaseTaskResult::ComboTransition:
 			break;
 		}
 	}
@@ -409,7 +474,7 @@ void UAbilityTask_PlayPhaseAndWait::HandleComboTransition(const FGameplayEventDa
 		*BufferedComboInputTag.ToString()
 	);
 
-	if (bIsFinishing)
+	if (bIsFinishing || bIsResolvingComboTransition)
 	{
 		return;
 	}
@@ -419,9 +484,11 @@ void UAbilityTask_PlayPhaseAndWait::HandleComboTransition(const FGameplayEventDa
 
 	if (ShouldBroadcastAbilityTaskDelegates() && BufferedComboInputTag.IsValid())
 	{
-		// Intentionally broadcasts an invalid tag when no valid input was
-		// buffered. This gives Blueprint one uniform branch point.
+		// A buffered input is only an offer. Blueprint must accept a branch and
+		// commit it before starting a montage that can interrupt this phase.
+		bIsResolvingComboTransition = true;
 		OnComboTransition.Broadcast(BufferedComboInputTag);
+		bIsResolvingComboTransition = false;
 	}
 }
 

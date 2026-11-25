@@ -90,7 +90,7 @@ protected:
 	virtual void BeginDestroy() override;
 	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedChainEvent) override;
 
-	UFUNCTION(CallInEditor)
+	UFUNCTION()
 	TArray<FString> GetBlueprintVariableOptions() const;
 
 	void OnDialogueBlueprintChanged(UBlueprint* Blueprint);

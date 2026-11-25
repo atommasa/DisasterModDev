@@ -3,6 +3,34 @@
 
 #include "Assets/RPGPrimaryAsset.h"
 #include "UObject/AssetRegistryTagsContext.h"
+#include "Engine/Blueprint.h"
+
+URPGPrimaryAsset* URPGPrimaryAsset::ResolveDefinition(UObject* Object)
+{
+	if (auto* Asset = Cast<URPGPrimaryAsset>(Object)) { return Asset; }
+	if (auto* Class = Cast<UClass>(Object))
+	{
+		auto* Definition = Cast<URPGPrimaryAsset>(Class->GetDefaultObject());
+		return Definition && Definition->UsesBlueprintAssets() ? Definition : nullptr;
+	}
+#if WITH_EDITOR
+	if (auto* Blueprint = Cast<UBlueprint>(Object); Blueprint && Blueprint->GeneratedClass)
+	{ return ResolveDefinition(Blueprint->GeneratedClass.Get()); }
+#endif
+	return nullptr;
+}
+
+UObject* URPGPrimaryAsset::GetAssetOwner() const
+{
+	if (!UsesBlueprintAssets()) { return const_cast<URPGPrimaryAsset*>(this); }
+#if WITH_EDITOR
+	const UClass* Class = GetClass();
+	auto* Blueprint = Cast<UBlueprint>(Class->ClassGeneratedBy);
+	if (Blueprint && Blueprint->GeneratedClass == Class && Class->GetDefaultObject(false) == this &&
+		!Class->HasAnyClassFlags(CLASS_NewerVersionExists)) { return Blueprint; }
+#endif
+	return nullptr;
+}
 
 void URPGPrimaryAsset::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
@@ -27,9 +55,10 @@ void URPGPrimaryAsset::PostDuplicate(const EDuplicateMode::Type DuplicateMode)
 
 	// A normal duplicate is a new authored owner. PIE duplicates keep the runtime identity copied from their source.
 	Id = {};
-	if (UAssetManager::IsInitialized() && IsAsset() && !IsTemplate())
+	UObject* Owner = GetAssetOwner();
+	if (UAssetManager::IsInitialized() && Owner && Owner->IsAsset() && !Owner->IsTemplate())
 	{
-		UAssetManager::Get().RefreshAssetData(this);
+		UAssetManager::Get().RefreshAssetData(Owner);
 	}
 	MarkPackageDirty();
 }
@@ -39,9 +68,10 @@ void URPGPrimaryAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyCha
 	Super::PostEditChangeProperty(PropertyChangedEvent);
 
 	// UObject's Undo/Redo path also reaches this hook. Keep identity lookup in sync before notifying consumers.
-	if (UAssetManager::IsInitialized() && IsAsset() && !IsTemplate())
+	UObject* Owner = GetAssetOwner();
+	if (UAssetManager::IsInitialized() && Owner && Owner->IsAsset() && !Owner->IsTemplate())
 	{
-		UAssetManager::Get().RefreshAssetData(this);
+		UAssetManager::Get().RefreshAssetData(Owner);
 	}
 
 	OnRPGAssetModified.Broadcast(Id);

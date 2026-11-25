@@ -112,12 +112,13 @@ void UInteractionControlComponent::TickComponent(float DeltaTime, ELevelTick Tic
 		}
 		else
 		{
+			const FGuid TargetAtThreshold = ChargingTargetId;
 			ChargeElapsedSeconds += DeltaTime;
 			const float RequiredSeconds = FMath::Max(CurrentView.FocusedInteraction.ActivationPolicy.HoldDuration, KINDA_SMALL_NUMBER);
 			CurrentView.FocusedInteraction.ActivationState = EInteractionActivationState::Charging;
 			CurrentView.FocusedInteraction.ActivationProgress = FMath::Clamp(ChargeElapsedSeconds / RequiredSeconds, 0.0f, 1.0f);
 			PublishView();
-			if (ChargeElapsedSeconds >= RequiredSeconds)
+			if (ChargingTargetId == TargetAtThreshold && ChargeElapsedSeconds >= RequiredSeconds)
 			{
 				ClearCharge();
 				DispatchFocusedInteraction();
@@ -144,7 +145,7 @@ void UInteractionControlComponent::TickComponent(float DeltaTime, ELevelTick Tic
 				return Record.Interactable == Request.Interactable && Record.OtherComponent.IsValid();
 			});
 			if (!bInRange || !Interactor || !Request.Interactable.IsValid()
-				|| !ResolveFocusForTarget(*Request.Interactable, *Interactor, Focus)
+				|| !ResolveFocusForTarget(*Request.Interactable, *Interactor, Focus, false)
 				|| !Focus.View.bEnabled)
 			{
 				FInteractionResult Result;
@@ -285,7 +286,7 @@ void UInteractionControlComponent::RefreshFocusView()
 	if (ActiveRequest.IsSet() && ActiveRequest->Interactable.IsValid())
 	{
 		FInteractionFocusView PendingView;
-		if (!ActiveRequest->Interactable->BuildFocusView(PendingView) && CurrentView.FocusedInteraction.TargetId == ActiveRequest->TargetId)
+		if (!ActiveRequest->Interactable->BuildFocusView(PendingView, nullptr, false) && CurrentView.FocusedInteraction.TargetId == ActiveRequest->TargetId)
 		{
 			PendingView = CurrentView.FocusedInteraction;
 		}
@@ -299,6 +300,7 @@ void UInteractionControlComponent::RefreshFocusView()
 
 	AActor* Interactor = GetControlledInteractor();
 	TMap<FGuid, FResolvedFocus> Resolved;
+	TSet<FGuid> EvaluatedTargets;
 	for (auto It = OverlapRecords.CreateIterator(); It; ++It)
 	{
 		UInteractableComponent* Interactable = It->Interactable.Get();
@@ -311,10 +313,11 @@ void UInteractionControlComponent::RefreshFocusView()
 		{
 			Interactor = It->OtherComponent->GetOwner();
 		}
-		if (!Interactor || Resolved.Contains(Interactable->GetTargetId()))
+		if (!Interactor || EvaluatedTargets.Contains(Interactable->GetTargetId()))
 		{
 			continue;
 		}
+		EvaluatedTargets.Add(Interactable->GetTargetId());
 		FResolvedFocus Focus;
 		if (ResolveFocusForTarget(*Interactable, *Interactor, Focus))
 		{
@@ -447,17 +450,16 @@ bool UInteractionControlComponent::DispatchFocusedInteraction()
 	UpdateComponentTickEnabled();
 	CurrentView.FocusedInteraction.ActivationState = EInteractionActivationState::Pending;
 	PublishView();
-	Target->DispatchInteraction(this, GetControlledInteractor(), Request.RequestId);
+	if (ActiveRequest.IsSet() && ActiveRequest->RequestId == Request.RequestId && ActiveRequest->Interactable.IsValid())
+	{
+		Target->DispatchInteraction(this, GetControlledInteractor(), Request.RequestId);
+	}
 	return true;
 }
 
-bool UInteractionControlComponent::ResolveFocusForTarget(UInteractableComponent& Interactable, AActor& Interactor, FResolvedFocus& OutFocus) const
+bool UInteractionControlComponent::ResolveFocusForTarget(UInteractableComponent& Interactable, AActor& Interactor,
+	FResolvedFocus& OutFocus, bool bCheckConditions) const
 {
-	FInteractionFocusView View;
-	if (!Interactable.BuildFocusView(View))
-	{
-		return false;
-	}
 	const FVector Anchor = Interactable.ResolveInteractionAnchor();
 	const FVector Delta = Anchor - Interactor.GetActorLocation();
 	const FVector PlanarDelta(Delta.X, Delta.Y, 0.0f);
@@ -466,6 +468,11 @@ bool UInteractionControlComponent::ResolveFocusForTarget(UInteractableComponent&
 	const float Alignment = PlanarDelta.IsNearlyZero() ? 1.0f : FVector::DotProduct(PlanarForward.GetSafeNormal(), PlanarDelta.GetSafeNormal());
 	const float MinimumAlignment = FMath::Cos(FMath::DegreesToRadians(FMath::Clamp(FocusHalfAngleDegrees, 0.0f, 180.0f)));
 	if (Alignment < MinimumAlignment || (Interactable.Interaction.bRequireLineOfSight && !HasLineOfSight(Interactable)))
+	{
+		return false;
+	}
+	FInteractionFocusView View;
+	if (!Interactable.BuildFocusView(View, &Interactor, bCheckConditions))
 	{
 		return false;
 	}

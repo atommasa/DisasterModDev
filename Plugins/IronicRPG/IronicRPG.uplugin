@@ -71,6 +71,11 @@
 			"LoadingPhase": "PreDefault"
 		},
 		{
+			"Name": "ItemSystem",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		},
+		{
 			"Name": "RPGGameplay",
 			"Type": "Runtime",
 			"LoadingPhase": "Default"
@@ -81,18 +86,31 @@
 			"LoadingPhase": "PreDefault"
 		},
 		{
+			"Name": "QuestSystemRuntime",
+			"Type": "Runtime",
+			"LoadingPhase": "PreDefault"
+		},
+		{
+			"Name": "QuestSystemEditor",
+			"Type": "UncookedOnly",
+			"TargetAllowList": ["Editor"],
+			"LoadingPhase": "Default"
+		},
+		{
 			"Name": "NarrativeSystemRuntime",
 			"Type": "Runtime",
 			"LoadingPhase": "PreDefault"
 		},
 		{
 			"Name": "RPGEditor",
-			"Type": "Editor",
+			"Type": "UncookedOnly",
+			"TargetAllowList": ["Editor"],
 			"LoadingPhase": "Default"
 		},
 		{
 			"Name": "RPGGraphEditor",
-			"Type": "Editor",
+			"Type": "UncookedOnly",
+			"TargetAllowList": ["Editor"],
 			"LoadingPhase": "Default"
 		},
 		{
@@ -107,11 +125,16 @@
 		},
 		{
 			"Name": "NarrativeSystemEditor",
-			"Type": "Editor",
+			"Type": "UncookedOnly",
+			"TargetAllowList": ["Editor"],
 			"LoadingPhase": "Default"
 		}
 	],
 	"Plugins": [
+        { "Name": "WorldConditions", "Enabled": true },
+		{ "Name": "StateTree", "Enabled": true },
+		{ "Name": "GameplayStateTree", "Enabled": true },
+		{ "Name": "PropertyBindingUtils", "Enabled": true },
 		{
 			"Name": "GameplayAbilities",
 			"Enabled": true
