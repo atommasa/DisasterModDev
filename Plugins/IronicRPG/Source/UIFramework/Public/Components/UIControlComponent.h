@@ -36,6 +36,7 @@ protected:
     virtual void BeginPlay() override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     virtual void OnControlModeChanged(const int32& NewControlMode) override;
+    virtual bool AllowsExclusiveUIInput() const override { return true; }
 
 public:
     UFUNCTION(BlueprintCallable, Category = "UIControl")
@@ -67,11 +68,20 @@ public:
     bool InitializeRootLayout();
 
     /**
-     * Adds a page to a UI layer. When bClosePreviousWidget is false, every
-     * page that is already visible remains visible behind the new page.
+     * Adds a page to a UI layer. A valid MenuAuthorityTag claims the Menu
+     * shortcut slot until the page is removed. Other pages may omit the tag.
+     * When bClosePreviousWidget is false, existing pages keep their visibility.
      */
     UFUNCTION(BlueprintCallable, Category = "RPG|UI", meta=(AutoCreateRefTerm = "Args", DeterminesOutputType = "WidgetClass"))
-    UWidgetBase* PushWidget(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args, bool bClosePreviousWidget = true);
+    UWidgetBase* PushWidget(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args,
+        bool bClosePreviousWidget = true, FGameplayTag MenuAuthorityTag = FGameplayTag());
+
+    /** Reserves future pushes and control until the caller releases this exact request. */
+    bool BeginExclusiveMenu(FGuid RequestId, FGameplayTag AuthorityTag);
+    UWidgetBase* PushExclusiveMenu(FGuid RequestId, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args);
+    void SetExclusiveMenuInputEnabled(FGuid RequestId, bool bEnabled);
+    void HideExclusiveMenu(FGuid RequestId);
+    void EndExclusiveMenu(FGuid RequestId, ERPGControlMode NextMode);
 
     UFUNCTION(BlueprintCallable, Category = "RPG|UI")
     void RemoveWidget(ERPGUILayer Layer, UWidgetBase* Widget);
@@ -153,6 +163,20 @@ public:
     UFUNCTION(BlueprintPure, Category = "RPG|UI")
     UWidgetBase* GetTopInteractiveWidget() const;
 
+    /** Exact identity of the Menu shortcut owner, including while it is covered. */
+    UFUNCTION(BlueprintPure, Category = "RPG|UI|Menu")
+    FGameplayTag GetMenuAuthorityTag() const;
+
+    UFUNCTION(BlueprintPure, Category = "RPG|UI|Menu")
+    UWidgetBase* GetMenuAuthorityWidget() const;
+
+    UFUNCTION(BlueprintPure, Category = "RPG|UI|Menu")
+    bool HasMenuAuthorityTag(FGameplayTag MenuAuthorityTag) const;
+
+    /** An empty slot can open; an occupied slot can toggle only its own foreground page. */
+    UFUNCTION(BlueprintPure, Category = "RPG|UI|Menu")
+    bool CanUseMenuShortcut(FGameplayTag MenuAuthorityTag) const;
+
     UFUNCTION(BlueprintCallable, Category = "RPG|UI")
     void AddUIControlTag(FGameplayTag NewTag);
 
@@ -207,6 +231,9 @@ private:
     APlayerController* GetOwningPlayerController() const;
     UUIWidgetStack* GetStackForLayer(ERPGUILayer Layer) const;
 
+    UWidgetBase* PushWidgetInternal(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args,
+        bool bClosePreviousWidget, FGameplayTag MenuAuthorityTag, FGuid RequestId = {});
+    bool IsExclusiveMenuOnStack() const;
     void RefreshInputState();
 
     bool HasAnyActiveBlockingWidget() const;
@@ -222,6 +249,8 @@ private:
     double NextNavigationAllowedRealTime = 0.0;
 
     TSet<TWeakObjectPtr<UObject>> UIControlSources;
+    FGuid ExclusiveMenuRequestId;
+    FGameplayTag ExclusiveMenuAuthorityTag;
     ERPGControlMode PreviousControlMode = ERPGControlMode::Gameplay;
     uint64 RequestedControlModeRevision = 0;
     bool bEndingUIControl = false;

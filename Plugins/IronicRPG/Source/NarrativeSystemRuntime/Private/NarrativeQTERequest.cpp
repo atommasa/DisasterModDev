@@ -3,7 +3,7 @@
 #include "NarrativeSystemComponent.h"
 #include "NarrativeRuntimeGraph.h"
 #include "Nodes/NarrativeQTENodeInfo.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Components/UIControlComponent.h"
 #include "Widgets/WidgetBase.h"
 #include "RPGRootUILayout.h"

@@ -38,6 +38,8 @@ struct FCombatParticipationInfo
 };
 
 DECLARE_DELEGATE_RetVal_OneParam(FCombatParticipationInfo, FCombatParticipationProvider, AActor*);
+DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnCombatDeathRequested, AActor*, FGuid, const FCombatParticipationInfo&);
+DECLARE_MULTICAST_DELEGATE_OneParam(FOnCombatReviveCompleted, AActor*);
 
 /** World-local combat facts. Observers decide whether to participate in combat. */
 UCLASS(NotBlueprintType, NotBlueprintable)
@@ -57,6 +59,8 @@ public:
 	FSimpleMulticastDelegate OnCombatContextChanged;
 	FCombatParticipationProvider CombatParticipationProvider;
 	FOnCombatSignal OnSignal;
+	FOnCombatDeathRequested OnDeathRequested;
+	FOnCombatReviveCompleted OnReviveCompleted;
 	FOnMeleeContactWindow OnMeleeContactWindow;
 	FOnAICombatTargetChanged OnAICombatTargetChanged;
 	FCombatTargetProvider CombatTargetProvider;

@@ -8,6 +8,8 @@
 #include "UObject/ObjectSaveContext.h"
 #include "Characters/Attributes/LevelAttributeSet.h"
 #if WITH_EDITOR
+#include "Assets/RPGAssetLibrary.h"
+#include "Items/ItemAsset.h"
 #include "Misc/DataValidation.h"
 #include "StateTree.h"
 #endif
@@ -108,6 +110,11 @@ TArray<FAbilityData> UCharacterAsset::GetInnateAbilities() const
 	TArray<FAbilityData> Result = InnateAbilities;
 	SetAbilitySavePolicy(Result, false);
 	return Result;
+}
+
+const FEquipmentSlotDefinition* UCharacterAsset::FindEquipmentSlot(FGameplayTag Slot) const
+{
+	return EquipmentSlots.FindByPredicate([Slot](const FEquipmentSlotDefinition& Entry) { return Entry.Slot == Slot; });
 }
 
 bool UCharacterAsset::ValidateEquipmentDefinitions(FString& OutError) const
@@ -213,6 +220,18 @@ EDataValidationResult UCharacterAsset::IsDataValid(FDataValidationContext& Conte
 	{
 		Context.AddError(FText::FromString(EquipmentError));
 		return EDataValidationResult::Invalid;
+	}
+	for (const auto& Pair : DefaultEquipment)
+	{
+		const FEquipmentSlotDefinition* Slot = FindEquipmentSlot(Pair.Key);
+		const UItemAsset* Item = Cast<UItemAsset>(URPGAssetLibrary::LoadAssetByRPGId(Pair.Value));
+		if (!Slot || !Item || Item->IsInstanced() || !Item->MatchesEquipmentSlot(*Slot))
+		{
+			Context.AddError(FText::Format(NSLOCTEXT("Equipment", "InvalidDefaultEquipment",
+				"Default equipment {0} could not be used in slot {1}. Select a counted item matching the slot and its required tags."),
+				FText::FromName(Pair.Value.Id), FText::FromName(Pair.Key.GetTagName())));
+			return EDataValidationResult::Invalid;
+		}
 	}
 	if (GetModelMode() == ECharacterModelMode::Appearance)
 	{

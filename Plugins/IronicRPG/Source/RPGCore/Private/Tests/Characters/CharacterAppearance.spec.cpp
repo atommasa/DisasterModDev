@@ -4,7 +4,7 @@
 #include "Characters/CharacterAppearanceAsset.h"
 #include "Characters/CharacterAsset.h"
 #include "Characters/Components/CharacterAppearanceComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Tests/Characters/CharacterStandbyTestTypes.h"

@@ -28,6 +28,7 @@ void UBaseControlComponent::BeginPlay()
 		{
 			InputComponent->BindActionValueLambda(Data.InputAction, Data.TriggerEvent, [this, Data](const FInputActionValue& InputActionValue)
 				{
+					if (!CanDispatchMappedInput()) { return; }
 					UObject* Owner = GetOwner();
 					check(Owner);
 
@@ -48,9 +49,14 @@ void UBaseControlComponent::BeginPlay()
 	}
 }
 
+bool UBaseControlComponent::CanDispatchMappedInput() const
+{
+	return !Controller || !Controller->IsExclusiveControlActive() || (AllowsExclusiveUIInput() && Controller->GetControlMode() == ERPGControlMode::UI);
+}
+
 void UBaseControlComponent::EnableAllInputs()
 {
-	if (InputSubsystem)
+	if (InputSubsystem && CanDispatchMappedInput())
 	{
 		InputSubsystem->AddMappingContext(InputMappingContext, ControlPriority);
 	}

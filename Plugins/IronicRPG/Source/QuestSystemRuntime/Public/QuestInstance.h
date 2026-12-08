@@ -2,10 +2,12 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Characters/EnemyEncounter.h"
 #include "UObject/Object.h"
 #include "QuestRuntimeTypes.h"
 #include "QuestGraph.h"
 #include "Narrative/NarrativePlaybackTypes.h"
+#include "Rewards/GameplayRewards.h"
 #include "TimerManager.h"
 #include "QuestInstance.generated.h"
 
@@ -51,6 +53,9 @@ public:
 	TArray<FQuestObjectiveView> GetObjectiveViews() const { return ObjectiveViews; }
 	UFUNCTION(BlueprintPure, Category="Quest")
 	FString GetLastDiagnostic() const { return LastDiagnostic; }
+
+	UFUNCTION(BlueprintPure, Category="Quest|Rewards")
+	FQuestRewardResult GetRewardResult() const { return RewardResult; }
 private:
 	bool Prepare(UQuestSubsystem* Owner, TSubclassOf<UQuest> Class, UObject* InContext);
 	void Start();
@@ -107,8 +112,13 @@ private:
 	FGuid CurrentNodeId;
 	FGuid CurrentGroupId;
 	FText DisplayName;
+	FText Description;
+	FGameplayTag Category;
 	FText CurrentGroupName;
 	FString LastDiagnostic;
+	FGameplayRewards CompletionRewards;
+	TArray<FEnemyEncounterKey> RetireEncountersOnSuccess;
+	FQuestRewardResult RewardResult;
 	EQuestStatus Status = EQuestStatus::Inactive;
 	EQuestEndReason EndReason = EQuestEndReason::None;
 	TMap<FGuid, int32> NodeIndices;

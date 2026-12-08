@@ -14,7 +14,8 @@ class ITEMSYSTEM_API UEquipmentAsyncAction : public UBlueprintAsyncActionBase
 public:
 	UFUNCTION(BlueprintCallable, Category="Equipment", meta=(BlueprintInternalUseOnly="true"))
 	static UEquipmentAsyncAction* RequestEquipItem(UInventorySubsystem* Inventory,
-		UPARAM(meta=(IdType="Character")) FRPGId CharacterId, FGameplayTag Slot, UPARAM(meta=(IdType="Item")) FRPGId ItemId);
+		UPARAM(meta=(IdType="Character")) FRPGId CharacterId, FGameplayTag Slot, UPARAM(meta=(IdType="Item")) FRPGId ItemId,
+		APlayerController* RequestingPlayer = nullptr);
 
 	virtual void Activate() override;
 
@@ -27,11 +28,13 @@ public:
 
 private:
 	void Finish(FInventoryResult Result);
+	bool CanEditEquipment();
 
 private:
 	UPROPERTY(Transient)
 	TObjectPtr<UInventorySubsystem> Inventory;
 
+	TOptional<TWeakObjectPtr<APlayerController>> PlayerRequest;
 	FRPGId CharacterId;
 	FRPGId ItemId;
 	FGameplayTag Slot;

@@ -262,7 +262,7 @@ private:
     void ReleaseMarkerWidget(const FGuid& PointId);
     void ReleaseAllMarkerWidgets(bool bRetainPool);
     bool UpdateMarkerWidgetPlacement(const FGuid& PointId, URPGMapMarkerWidget& Widget, FWorldMapMarkerView View);
-    void UpdateViewTransform();
+    void UpdateViewTransform(const FGeometry& PageGeometry);
     void UpdateMarkerWidgetScale(URPGMapMarkerWidget& Widget) const;
     void HandleMarkerHovered(const FGuid& PointId);
     void HandleMarkerUnhovered(const FGuid& PointId);

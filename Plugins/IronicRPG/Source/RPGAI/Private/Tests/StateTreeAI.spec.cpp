@@ -23,7 +23,8 @@
 #include "Navigation/PathFollowingComponent.h"
 #include "NavMesh/NavMeshPath.h"
 #include "Controllers/RPGAIController.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "CharacterSubsystem.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Components/CombatComponent.h"
 #include "Characters/Attributes/RPGAttributeSet.h"
 #include "Components/StateTreeAIComponent.h"
@@ -33,6 +34,7 @@
 #include "Perception/AISense_Sight.h"
 #include "Perception/AISenseConfig_Sight.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/PlayerController.h"
 #include "Perception/AIPerceptionSystem.h"
 #include "Components/StateTreeAIComponentSchema.h"
 #include "Engine/World.h"
@@ -40,6 +42,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "Engine/Engine.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 #include "StateTree.h"
 #include "StateTreeCompiler.h"
 #include "StateTreeCompilerLog.h"
@@ -299,6 +302,88 @@ bool FStateTreeAIRejectsMissingData::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Initialization completion after detach cannot restart"), Controller->StartCharacterStateTree());
 	return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStateTreeAIFollowPlayerPassage, "IronicRPG.RPGAI.StateTree.FollowPlayerPassage",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FStateTreeAIFollowPlayerPassage::RunTest(const FString& Parameters)
+{
+	UStateTree* Tree = MakeFollowTree(*this);
+	if (!Tree) { return false; }
+	TStrongObjectPtr<UGameInstance> GameInstance(NewObject<UGameInstance>(GEngine));
+	GameInstance->InitializeStandalone(FName(*FGuid::NewGuid().ToString()));
+	UWorld* World = GameInstance->GetWorld();
+	ON_SCOPE_EXIT
+	{
+		GameInstance->Shutdown();
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	World->CreateAISystem();
+	World->InitializeActorsForPlay(FURL());
+	UCharacterSubsystem* Party = GameInstance->GetSubsystem<UCharacterSubsystem>();
+	if (!TestNotNull(TEXT("A real character subsystem supplies party membership"), Party)) { return false; }
+	FActorSpawnParameters Spawn;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	APlayerController* PC = World->SpawnActor<APlayerController>(Spawn);
+	AAIController* AI = World->SpawnActor<AAIController>(Spawn);
+	AStateTreeAITestCharacter* Player = World->SpawnActor<AStateTreeAITestCharacter>(Spawn);
+	AStateTreeAITestCharacter* Follower = World->SpawnActor<AStateTreeAITestCharacter>(Spawn);
+	Player->SetCombatPartyTestIdentity(FRPGId(FName(TEXT("PassagePlayer"))));
+	Follower->SetCombatPartyTestIdentity(FRPGId(FName(TEXT("PassageFollower"))));
+	TestTrue(TEXT("The player and follower register"), Party->RegisterCharacter(Player) && Party->RegisterCharacter(Follower));
+	FArrayProperty* PartyGuids = FindFProperty<FArrayProperty>(UCharacterSubsystem::StaticClass(), TEXT("PartyMemberGuids"));
+	TArray<FGuid>& Members = *PartyGuids->ContainerPtrToValuePtr<TArray<FGuid>>(Party);
+	Members = { Player->GetInstanceId(), Follower->GetInstanceId() };
+	PC->Possess(Player);
+	AI->Possess(Follower);
+	Player->GetCapsuleComponent()->SetCollisionProfileName(TEXT("Pawn"));
+	Follower->GetCapsuleComponent()->SetCollisionProfileName(TEXT("Pawn"));
+	Player->SetActorLocation(FVector(-200.0, 0.0, 0.0));
+	AddFollow(Player)->SetAsLeader();
+	AddFollow(Follower)->SetAsFollower(Player, 0, true);
+
+	const auto Sweep = [](ACharacter& Character, double Travel)
+	{
+		FHitResult Hit;
+		Character.GetCharacterMovement()->SafeMoveUpdatedComponent(FVector(Travel, 0.0, 0.0), Character.GetActorQuat(), true, Hit);
+		return Hit;
+	};
+	TestFalse(TEXT("Party capsules allow passage before the follow task starts"), Sweep(*Player, 400.0).bBlockingHit);
+	Player->SetActorLocation(FVector(-200.0, 0.0, 0.0));
+	FStateTreeInstanceData Instance;
+	FStateTreeExecutionContext Context(*AI, *Tree, Instance);
+	Context.SetContextDataByName(TEXT("AIController"), FStateTreeDataView(AI));
+	Context.SetContextDataByName(TEXT("Actor"), FStateTreeDataView(Follower));
+	TestEqual(TEXT("The real follow state starts"), Context.Start(), EStateTreeRunStatus::Running);
+	TestFalse(TEXT("A player movement sweep passes the active follower"), Sweep(*Player, 400.0).bBlockingHit);
+	TestTrue(TEXT("The player's sweep travels its full intended distance"), FMath::IsNearlyEqual(Player->GetActorLocation().X, 200.0, 0.1));
+	TestFalse(TEXT("The AI capsule can also move through the paired player capsule"), Sweep(*Follower, 400.0).bBlockingHit);
+	Follower->SetActorLocation(FVector::ZeroVector);
+	Player->SetActorLocation(FVector(200.0, 0.0, 0.0));
+	Members.Remove(Follower->GetInstanceId());
+	Context.Tick(0.2f);
+	TestTrue(TEXT("An AI with the same follow target but outside the live party blocks the player"), Sweep(*Player, -400.0).GetActor() == Follower);
+	Player->SetActorLocation(FVector(200.0, 0.0, 0.0));
+	Members.Add(Follower->GetInstanceId());
+	Context.Tick(0.2f);
+	UCapsuleComponent* PlayerCapsule = Player->GetCapsuleComponent();
+	UCapsuleComponent* FollowerCapsule = Follower->GetCapsuleComponent();
+	TestTrue(TEXT("The active follow state pairs the member again"), PlayerCapsule->GetMoveIgnoreComponents().Contains(FollowerCapsule));
+	Context.Stop();
+	TestFalse(TEXT("The player can still pass the party member after task exit"), Sweep(*Player, -400.0).bBlockingHit);
+
+	Player->SetActorLocation(FVector(200.0, 0.0, 0.0));
+	auto* Follow = Follower->FindComponentByClass<UPartyCollaborationComponent>();
+	Follow->DisablePartyFollow();
+	FollowerCapsule->IgnoreComponentWhenMoving(PlayerCapsule, true);
+	Follow->SetAsFollower(Player, 0, true);
+	Context.Start();
+	Context.Stop();
+	Follow->DisablePartyFollow();
+	TestTrue(TEXT("Pair release preserves a preexisting ignore"), FollowerCapsule->GetMoveIgnoreComponents().Contains(PlayerCapsule));
+	TestFalse(TEXT("Pair release removes its own ignore"), PlayerCapsule->GetMoveIgnoreComponents().Contains(FollowerCapsule));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FStateTreeAIFollowMoveContinuity, "IronicRPG.RPGAI.StateTree.FollowMoveContinuity",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FStateTreeAIFollowMoveContinuity::RunTest(const FString& Parameters)
@@ -408,6 +493,18 @@ bool FStateTreeAIFollowMoveContinuity::RunTest(const FString& Parameters)
 	Context.Start();
 	Context.Tick(0.1f);
 	TestEqual(TEXT("Standing at a ground goal does not recreate completed moves"), Controller->MoveRequestCount, 8);
+	Context.Stop();
+
+	Controller->DesiredTarget.Location = Pawn->GetNavAgentLocation() + FVector(85.0, 0.0, 0.0);
+	Context.Start();
+	TestEqual(TEXT("A normal request is active before the sidestep"), Controller->MoveRequestCount, 9);
+	Controller->DesiredTarget.Mode = EPartyFollowTargetMode::Avoid;
+	Controller->DesiredTarget.Location = Pawn->GetNavAgentLocation() + FVector(0.0, 22.0, 0.0);
+	Context.Tick(0.01f);
+	TestEqual(TEXT("A short sidestep replaces an active follow request immediately"), Controller->MoveRequestCount, 10);
+	Context.Stop();
+	Context.Start();
+	TestEqual(TEXT("An isolated short sidestep is outside its own acceptance radius"), Controller->MoveRequestCount, 11);
 	Context.Stop();
 	return true;
 }

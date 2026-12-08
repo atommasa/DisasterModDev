@@ -1,6 +1,6 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #include "Characters/BaseCharacter.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/AbilityAsset.h"
 
 TArray<FAbilitySelectionCandidate> URPGAbilitySystemComponent::GetAbilitySelectionCandidates(EAbilitySelectionSource Source) const

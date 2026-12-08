@@ -3,21 +3,20 @@
 #pragma once
 
 #include "CoreMinimal.h"
-#include "Widgets/WidgetBase.h"
-#include "NavigationInterface.h"
+#include "Widgets/NavigationWidget.h"
 #include "MenuBase.generated.h"
 
 /**
- * This class is used to create a menu with multiple widgets that can be switched between.
- * Usually used for menus with multiple pages, like settings or inventory.
+ * A menu can navigate its own regions or forward input to the active page of a widget switcher.
  */
 UCLASS()
-class UIFRAMEWORK_API UMenuBase : public UWidgetBase, public INavigationInterface
+class UIFRAMEWORK_API UMenuBase : public UNavigationWidget
 {
 	GENERATED_BODY()
 	
 protected:
 	virtual void NativeConstruct() override;
+	virtual bool IsWidgetNavigatable(const UWidget* Widget) const override;
 
 public: // Widget Actions
 	// Switch widget
@@ -36,18 +35,23 @@ public: // Widget Actions
 	void OnSwitchWidget(int32 CurrentIndex, int32 LastIndex);
 
 public: // UDisasterWidgetBase
+	virtual bool HandlesPageSwitchInput() const override { return bAllowSwitchingInput; }
+	virtual void HandlePageSwitchInput(EUINavigation Direction) override { SwitchWidgetByDirection(Direction); }
+
 	// Confirm current selection button
 	virtual bool Confirm_Implementation() override;
 
 	// Navigate to the next button in the specified direction
 	virtual bool Navigate(EUINavigation Direction) override;
+	virtual void AddButton(FIntPoint Coord, UInteractiveWidget* Button) override;
+	virtual void RemoveButton(FIntPoint Coord) override;
 
 public:
 	UFUNCTION(BlueprintCallable)
 	UWidgetBase* GetCurrentWidget() const { return CurrentWidget; }
 
 protected:
-	UPROPERTY(BlueprintReadOnly, meta=(BindWidget))
+	UPROPERTY(BlueprintReadOnly, meta=(BindWidgetOptional))
 	class UWidgetSwitcher* WidgetSwitcher;
 
 	UPROPERTY()

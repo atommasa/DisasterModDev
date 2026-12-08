@@ -9,8 +9,13 @@
 #include "DetailCategoryBuilder.h"
 #include "DetailLayoutBuilder.h"
 #include "IPropertyUtilities.h"
+#include "ScopedTransaction.h"
 
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Images/SImage.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SNumericEntryBox.h"
+#include "Widgets/Text/STextBlock.h"
 
 #include "RPGSettings.h"
 
@@ -18,8 +23,20 @@
 #include "Characters/CharacterAsset.h"
 #include "Assets/RPGAssetManager.h"
 #include "Abilities/AbilityAsset.h"
-
 #include "RPGEditor.h"
+
+namespace
+{
+    float GetSavedAttributeValue(const FCharacterSaveData& SaveData, const FGameplayAttribute& Attribute)
+    {
+        if (const float* Value = SaveData.Attributes.Find(Attribute))
+        {
+            return *Value;
+        }
+
+        return Attribute.GetNumericValue(Attribute.GetAttributeSetClass()->GetDefaultObject<UAttributeSet>());
+    }
+}
 
 void FCharacterSaveDataCustomization::CustomizeHeader(TSharedRef<IPropertyHandle> PropertyHandle, FDetailWidgetRow& HeaderRow, IPropertyTypeCustomizationUtils& CustomizationUtils)
 {
@@ -161,128 +178,66 @@ void FCharacterSaveDataCustomization::CostomizeEntryIdSection(IDetailChildrenBui
                     ]
                     .ValueContent()
                     [
-                        GenerateAttributeEntryBox(Attribute).ToSharedRef()
+                        GenerateAttributeEntryBox(Attribute, Saveables)
                     ];
             }
         }
     }
 }
 
-TSharedPtr<SWidget> FCharacterSaveDataCustomization::GenerateMaxValueButton(const FGameplayAttribute& Attribute)
+TSharedRef<SWidget> FCharacterSaveDataCustomization::GenerateAttributeEntryBox(const FGameplayAttribute& Attribute,
+    const TSet<FGameplayAttribute>& SaveableAttributes)
 {
-    const FString& MaxAttributeName = URPGAttributeSet::GetMaxClampAttributeFor(Attribute).AttributeName;
-    if (MaxAttributeName.IsEmpty())
+    const FGameplayAttribute MaxAttribute = URPGAttributeSet::GetMaxClampAttributeFor(Attribute);
+    TArray<FGameplayAttribute> ClampedAttributes;
+    for (const FGameplayAttribute& Candidate : SaveableAttributes)
     {
-        return SNullWidget::NullWidget;
-	}
+        if (URPGAttributeSet::GetMaxClampAttributeFor(Candidate) == Attribute)
+        {
+            ClampedAttributes.Add(Candidate);
+        }
+    }
 
-    return SNew(SButton)
-		.ButtonStyle(FAppStyle::Get(), "NoBorder")
-        .ToolTipText(FText::FromString("This attribute has a maximum clamp value"))
-        .ContentPadding(FMargin(2.0f, 0.0f))
-        .VAlign(VAlign_Center)
+    const TSharedRef<bool> bValueEdited = MakeShared<bool>(false);
+    const TSharedRef<SHorizontalBox> EntryBox = SNew(SHorizontalBox)
+        + SHorizontalBox::Slot()
+        .AutoWidth()
+        .Padding(FMargin(5.0f, 2.0f, 2.0f, 2.0f))
         .HAlign(HAlign_Left)
-		.OnClicked_Lambda([this, Attribute, MaxAttributeName]() -> FReply {
-            if (!MaxAttributeName.IsEmpty())
-            {
-                FName MaxAttrName(*MaxAttributeName);
-                TArray<void*> RawData;
-                Handler->AccessRawData(RawData);
-                if (RawData.Num() > 0)
-                {
-                    if (FCharacterSaveData* SaveData = reinterpret_cast<FCharacterSaveData*>(RawData[0]))
-                    {
-                        for (auto& Pair : SaveData->Attributes)
-                        {
-                            if (Pair.Key.GetName() == MaxAttrName.ToString())
-                            {
-                                FScopedTransaction Transaction(NSLOCTEXT("CharacterSaveData", "SetToMaxValue", "Set Attribute to Max Value"));
-                                Handler->NotifyPreChange();
-                                for (void* DataPtr : RawData)
-                                {
-                                    if (FCharacterSaveData* InnerSaveData = reinterpret_cast<FCharacterSaveData*>(DataPtr))
-                                    {
-                                        InnerSaveData->Attributes.FindOrAdd(Attribute) = Pair.Value;
-                                    }
-                                }
-                                Handler->NotifyPostChange(EPropertyChangeType::ValueSet);
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-			return FReply::Handled();
-        })
+        .VAlign(VAlign_Center)
         [
-            SNew(SImage)
-                .Image(FSlateIcon(FRPGEditorStyleSet::Get().GetStyleSetName(), "Icons.Maximize").GetIcon())
-				.ColorAndOpacity(FColor::Silver)
-		];
-}
-
-TSharedPtr<SWidget> FCharacterSaveDataCustomization::GenerateAttributeEntryBox(const FGameplayAttribute& Attribute)
-{
-    const FString& MaxAttributeName = URPGAttributeSet::GetMaxClampAttributeFor(Attribute).AttributeName;
-
-    TArray<void*> RawData;
-    Handler->AccessRawData(RawData);
-
-    return SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot()
-            .Padding(FMargin(5.0f, 2.0f, 2.0f, 2.0f))
-            .HAlign(HAlign_Left)
-            .VAlign(VAlign_Center)
-            [
-                SNew(SNumericEntryBox<float>)
-                    .MinDesiredValueWidth(50.0f)
-                    .Value_Lambda([this, Attribute]() -> TOptional<float> {
+            SNew(SNumericEntryBox<float>)
+                .MinDesiredValueWidth(50.0f)
+                .Value_Lambda([this, Attribute]() -> TOptional<float> {
                     TArray<void*> RawData;
                     Handler->AccessRawData(RawData);
-                    if (RawData.Num() > 0)
+                    if (!RawData.IsEmpty())
                     {
-                        if (FCharacterSaveData* SaveData = reinterpret_cast<FCharacterSaveData*>(RawData[0]))
+                        if (FCharacterSaveData* SaveData = static_cast<FCharacterSaveData*>(RawData[0]))
                         {
                             if (const float* Found = SaveData->Attributes.Find(Attribute))
                             {
                                 return *Found;
                             }
-                            else if (URPGAttributeSet* AttributeSet = Attribute.GetAttributeSetClass()->GetDefaultObject<URPGAttributeSet>())
+                            if (const URPGAttributeSet* AttributeSet = Attribute.GetAttributeSetClass()->GetDefaultObject<URPGAttributeSet>())
                             {
-							    // Use default value from attribute set
-                                float DefaultValue = Attribute.GetNumericValue(AttributeSet);
-							    SaveData->Attributes.Add(Attribute, DefaultValue);
-
-							    return DefaultValue;
+                                const float DefaultValue = Attribute.GetNumericValue(AttributeSet);
+                                SaveData->Attributes.Add(Attribute, DefaultValue);
+                                return DefaultValue;
                             }
                         }
                     }
-
-                    return TOptional<float>();
+                    return {};
                 })
-                    .OnValueCommitted_Lambda([this, Attribute, MaxAttributeName](float NewValue, ETextCommit::Type CommitType) {
-                    float ClampedValue = NewValue;
-                    
-                    if (!MaxAttributeName.IsEmpty())
+                .OnValueChanged_Lambda([bValueEdited](float) { *bValueEdited = true; })
+                .OnValueCommitted_Lambda([this, Attribute, MaxAttribute, ClampedAttributes = MoveTemp(ClampedAttributes), bValueEdited]
+                    (float NewValue, ETextCommit::Type CommitType) {
+                    // Slate also commits when an untouched field loses focus.
+                    const bool bEdited = *bValueEdited;
+                    *bValueEdited = false;
+                    if (CommitType == ETextCommit::OnCleared || (CommitType != ETextCommit::OnEnter && !bEdited))
                     {
-                        FName MaxAttrName(*MaxAttributeName);
-
-                        TArray<void*> RawData;
-                        Handler->AccessRawData(RawData);
-                        if (RawData.Num() > 0)
-                        {
-                            if (FCharacterSaveData* SaveData = reinterpret_cast<FCharacterSaveData*>(RawData[0]))
-                            {
-                                for (auto& Pair : SaveData->Attributes)
-                                {
-                                    if (Pair.Key.GetName() == MaxAttrName.ToString())
-                                    {
-                                        ClampedValue = FMath::Min(NewValue, Pair.Value);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                        return;
                     }
 
                     FScopedTransaction Transaction(NSLOCTEXT("CharacterSaveData", "EditAttribute", "Edit Attribute Value"));
@@ -292,21 +247,60 @@ TSharedPtr<SWidget> FCharacterSaveDataCustomization::GenerateAttributeEntryBox(c
                     Handler->AccessRawData(RawData);
                     for (void* DataPtr : RawData)
                     {
-                        if (FCharacterSaveData* SaveData = reinterpret_cast<FCharacterSaveData*>(DataPtr))
+                        if (FCharacterSaveData* SaveData = static_cast<FCharacterSaveData*>(DataPtr))
                         {
-                            SaveData->Attributes.FindOrAdd(Attribute) = ClampedValue;
+                            SaveData->Attributes.Add(Attribute, NewValue);
+                            if (MaxAttribute.IsValid() && NewValue > GetSavedAttributeValue(*SaveData, MaxAttribute))
+                            {
+                                SaveData->Attributes.Add(MaxAttribute, NewValue);
+                            }
+                            for (const FGameplayAttribute& ClampedAttribute : ClampedAttributes)
+                            {
+                                SaveData->Attributes.Add(ClampedAttribute, NewValue);
+                            }
                         }
                     }
 
                     Handler->NotifyPostChange(EPropertyChangeType::ValueSet);
                 })
-            ]
+        ];
 
-	    + SHorizontalBox::Slot()
-            .Padding(FMargin(5.0f, 2.0f, 2.0f, 2.0f))
-            .VAlign(VAlign_Center)
-            .HAlign(HAlign_Left)
-            [
-                GenerateMaxValueButton(Attribute).ToSharedRef()
-			];
+    if (MaxAttribute.IsValid())
+    {
+        EntryBox->AddSlot()
+        .AutoWidth()
+        .Padding(FMargin(5.0f, 2.0f, 2.0f, 2.0f))
+        .VAlign(VAlign_Center)
+        [
+            SNew(SButton)
+                .ButtonStyle(FAppStyle::Get(), "NoBorder")
+                .ToolTipText(NSLOCTEXT("CharacterSaveData", "SetToMaxValue", "Set to Maximum Value"))
+                .ContentPadding(FMargin(2.0f, 0.0f))
+                .OnClicked_Lambda([this, Attribute, MaxAttribute]() {
+                    FScopedTransaction Transaction(NSLOCTEXT("CharacterSaveData", "SetAttributeToMaxValue", "Set Attribute to Maximum Value"));
+                    Handler->NotifyPreChange();
+
+                    TArray<void*> RawData;
+                    Handler->AccessRawData(RawData);
+                    for (void* DataPtr : RawData)
+                    {
+                        if (FCharacterSaveData* SaveData = static_cast<FCharacterSaveData*>(DataPtr))
+                        {
+                            const float CurrentMax = GetSavedAttributeValue(*SaveData, MaxAttribute);
+                            SaveData->Attributes.Add(Attribute, CurrentMax);
+                        }
+                    }
+
+                    Handler->NotifyPostChange(EPropertyChangeType::ValueSet);
+                    return FReply::Handled();
+                })
+                [
+                    SNew(SImage)
+                        .Image(FRPGEditorStyleSet::Get().GetBrush("Icons.Maximize"))
+                        .ColorAndOpacity(FColor::Silver)
+                ]
+        ];
+    }
+
+    return EntryBox;
 }

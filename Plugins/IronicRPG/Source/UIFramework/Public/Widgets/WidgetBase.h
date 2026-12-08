@@ -25,6 +25,9 @@ protected:
     virtual void HandleMouseWheelWhileHidden(float WheelDelta) {}
 
 public:
+    virtual bool HandlesPageSwitchInput() const { return false; }
+    virtual void HandlePageSwitchInput(EUINavigation Direction) {}
+
     UFUNCTION(BlueprintCallable, Category = "RPG|UI", meta=(AutoCreateRefTerm = "InArgs"))
     void InitializeWidget(const FRPGUIOpenArgs& InArgs);
 

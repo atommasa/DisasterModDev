@@ -51,7 +51,7 @@ bool FQuickCombatSlotRefreshTest::RunTest(const FString&)
 
 	UFunction* Resize = Component->FindFunction(TEXT("ResizeSlots"));
 	UFunction* Refresh = Component->FindFunction(TEXT("RefreshItemUses"));
-	UFunction* Equip = Component->FindFunction(TEXT("EquipSlot"));
+	UFunction* Equip = Component->FindFunction(TEXT("EquipItemSlot"));
 	if (!TestTrue(TEXT("The production Blueprint entry points are present"), Resize && Refresh && Equip)) { return false; }
 	Component->ProcessEvent(Resize, nullptr);
 	FStructOnScope EmptyRefresh(Refresh);
@@ -59,7 +59,7 @@ bool FQuickCombatSlotRefreshTest::RunTest(const FString&)
 
 	FStructOnScope EquipParams(Equip);
 	const auto* EquipId = FindFProperty<FStructProperty>(Equip, TEXT("ItemId"));
-	if (!TestNotNull(TEXT("EquipSlot accepts an ID"), EquipId)) { return false; }
+	if (!TestNotNull(TEXT("EquipItemSlot accepts an ID"), EquipId)) { return false; }
 	*EquipId->ContainerPtrToValuePtr<FRPGId>(EquipParams.GetStructMemory()) = ItemId;
 	Component->ProcessEvent(Equip, EquipParams.GetStructMemory());
 
@@ -85,12 +85,31 @@ bool FQuickCombatSlotRefreshTest::RunTest(const FString&)
 		FScriptArrayHelper Slots(*It, It->ContainerPtrToValuePtr<void>(SaveData->ContainerPtrToValuePtr<void>(Component)));
 		if (!TestTrue(TEXT("Slot zero is available"), Slots.IsValidIndex(0))) { return false; }
 		const UScriptStruct* SlotStruct = CastFieldChecked<FStructProperty>(It->Inner)->Struct;
+		const FStructProperty* SlotItemId = nullptr;
+		for (TFieldIterator<FStructProperty> Field(SlotStruct); Field; ++Field)
+		{
+			if (Field->Struct == FRPGId::StaticStruct()) { SlotItemId = *Field; break; }
+		}
+		if (!TestNotNull(TEXT("The slot stores its item ID"), SlotItemId)) { return false; }
 		for (TFieldIterator<FIntProperty> Field(SlotStruct); Field; ++Field)
 		{
 			if (Field->GetName().StartsWith(TEXT("LimitUses_")))
 			{
 				TestEqual(TEXT("A valid slot refresh after an empty slot sets the use limit immediately"),
 					Field->GetPropertyValue_InContainer(Slots.GetRawPtr(0)), 3);
+				UFunction* Restore = Component->FindFunction(TEXT("OnSaveExtensionsLoaded"));
+				UFunction* Unequip = Component->FindFunction(TEXT("UnequipItemSlot"));
+				if (!TestTrue(TEXT("The Blueprint supports restoring and unequipping"), Restore && Unequip)) { return false; }
+				Component->ProcessEvent(Restore, nullptr);
+				TestTrue(TEXT("Restoring a staged snapshot keeps its equipped item"),
+					*SlotItemId->ContainerPtrToValuePtr<FRPGId>(Slots.GetRawPtr(0)) == ItemId);
+				TestEqual(TEXT("Restoring a staged snapshot preserves the limit"), Field->GetPropertyValue_InContainer(Slots.GetRawPtr(0)), 3);
+
+				FStructOnScope UnequipParams(Unequip);
+				Component->ProcessEvent(Unequip, UnequipParams.GetStructMemory());
+				Component->ProcessEvent(Restore, nullptr);
+				TestTrue(TEXT("Unequipping stages the empty slot before the next save"),
+					!SlotItemId->ContainerPtrToValuePtr<FRPGId>(Slots.GetRawPtr(0))->IsValid());
 				return true;
 			}
 		}

@@ -45,6 +45,9 @@ public:
 	UFUNCTION(BlueprintPure, Category="RPG|Interaction")
 	const FInteractionViewSnapshot& GetInteractionView() const { return CurrentView; }
 
+	UFUNCTION(BlueprintPure, Category="RPG|Interaction")
+	UInputAction* GetInteractAction() const { return InteractAction; }
+
 public:
 	void NotifyInteractionOverlap(
 		UInteractableComponent* Interactable,

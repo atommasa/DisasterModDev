@@ -93,6 +93,56 @@ bool FInteractionFocusNearestFacingTest::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+	FInteractionPromptViewTest,
+	"IronicRPG.Interaction.Presentation.PromptFollowsFocus",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FInteractionPromptViewTest::RunTest(const FString& Parameters)
+{
+	const FProperty* WidgetProperty = FindFProperty<FProperty>(FInteractionDefinition::StaticStruct(),
+		GET_MEMBER_NAME_CHECKED(FInteractionDefinition, PromptWidgetClass));
+	UClass* PromptWidgetClass = WidgetProperty ? FindObject<UClass>(nullptr, *WidgetProperty->GetMetaData(TEXT("AllowedClasses"))) : nullptr;
+	if (!TestNotNull(TEXT("The authoring filter resolves to the prompt widget base class"), PromptWidgetClass))
+	{
+		return false;
+	}
+
+	UWorld* World = FAutomationEditorCommonUtils::CreateNewMap();
+	UInteractionControlComponent* Control = SpawnInteractionControl(*World);
+	AActor* Interactor = SpawnInteractor(*World);
+	UBoxComponent* InteractorShape = CastChecked<UBoxComponent>(Interactor->GetRootComponent());
+	const FInteractionTestTarget Target = SpawnTarget(*World, FVector(100.0f, 0.0f, 0.0f));
+	FInteractionDefinition& Definition = Target.Interactable->Interaction;
+	Definition.DisplayName = FText::FromString(TEXT("Door"));
+	Definition.PromptWidgetClass = PromptWidgetClass;
+	Definition.PromptText = FText::FromString(TEXT("Open door"));
+
+	Control->NotifyInteractionOverlap(Target.Interactable, Target.Detection, Interactor, InteractorShape, true);
+	const FInteractionViewSnapshot& View = Control->GetInteractionView();
+	TestTrue(TEXT("Entering range publishes the focus"), View.bHasFocusedInteraction);
+	TestEqual(TEXT("The authored class is published"), View.FocusedInteraction.PromptWidgetClass.Get(), PromptWidgetClass);
+	TestTrue(TEXT("The prompt uses the authored text"), View.FocusedInteraction.PromptText.EqualTo(Definition.PromptText));
+	const int32 AuthoredRevision = View.Revision;
+	Control->NotifyInteractableChanged(Target.Interactable);
+	TestEqual(TEXT("An unchanged prompt keeps the same revision"), View.Revision, AuthoredRevision);
+
+	Definition.PromptText = FText::FromString(TEXT("  "));
+	Control->NotifyInteractableChanged(Target.Interactable);
+	TestEqual(TEXT("Changing only the prompt text publishes a new view"), View.Revision, AuthoredRevision + 1);
+	TestTrue(TEXT("A blank prompt uses the legacy display name"), View.FocusedInteraction.PromptText.EqualTo(Definition.DisplayName));
+
+	Definition.PromptWidgetClass = nullptr;
+	Control->NotifyInteractableChanged(Target.Interactable);
+	TestEqual(TEXT("Changing only the widget class publishes a new view"), View.Revision, AuthoredRevision + 2);
+	TestNull(TEXT("An unassigned class is empty in the view"), View.FocusedInteraction.PromptWidgetClass.Get());
+
+	Control->NotifyInteractionOverlap(Target.Interactable, Target.Detection, Interactor, InteractorShape, false);
+	TestFalse(TEXT("Leaving range clears the focus"), View.bHasFocusedInteraction);
+	TestTrue(TEXT("Leaving range clears the prompt text"), View.FocusedInteraction.PromptText.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
 	FInteractionOverlapReferenceCountTest,
 	"IronicRPG.Interaction.Focus.AllOverlapsMustEndBeforeFocusClears",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)

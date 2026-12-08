@@ -42,9 +42,21 @@ struct RPGCORE_API FRPGId
 	FName GetIdType() const;
 	FString GetIdTypeString() const;
 
+#if WITH_EDITOR
+	void PostSerialize(const FArchive& Ar);
+#endif
+
 	mutable FName CachedType = ID_None;
 	mutable FName CachedId = ID_None;
 };
+
+#if WITH_EDITOR
+template<>
+struct TStructOpsTypeTraits<FRPGId> : TStructOpsTypeTraitsBase2<FRPGId>
+{
+	enum { WithPostSerialize = true };
+};
+#endif
 
 FORCEINLINE uint32 GetTypeHash(const FRPGId& Id)
 {

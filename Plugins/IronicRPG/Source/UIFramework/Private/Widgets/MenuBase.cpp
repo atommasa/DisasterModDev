@@ -2,6 +2,7 @@
 
 
 #include "Widgets/MenuBase.h"
+#include "Components/Button.h"
 #include "Components/WidgetSwitcher.h"
 
 void UMenuBase::NativeConstruct()
@@ -107,7 +108,7 @@ bool UMenuBase::SwitchWidgetByDirection(EUINavigation Direction)
 
 bool UMenuBase::Confirm_Implementation()
 {
-	return CurrentWidget ? CurrentWidget->Confirm() : false;
+	return CurrentWidget ? CurrentWidget->Confirm() : Super::Confirm_Implementation();
 }
 
 bool UMenuBase::Navigate(EUINavigation Direction)
@@ -117,5 +118,30 @@ bool UMenuBase::Navigate(EUINavigation Direction)
 		return Cast<INavigationInterface>(CurrentWidget)->Navigate(Direction);
 	}
 	
-	return false;
+	return CurrentWidget ? false : Super::Navigate(Direction);
+}
+
+bool UMenuBase::IsWidgetNavigatable(const UWidget* Widget) const
+{
+	if (const UButton* Button = Cast<UButton>(Widget))
+	{
+		return Button->GetIsEnabled() && UWidget::ConvertSerializedVisibilityToRuntime(Button->GetVisibility()).IsVisible();
+	}
+	return Super::IsWidgetNavigatable(Widget);
+}
+
+void UMenuBase::AddButton(FIntPoint Coord, UInteractiveWidget* Button)
+{
+	if (UNavigationWidget* Page = Cast<UNavigationWidget>(CurrentWidget))
+	{
+		Page->AddButton(Coord, Button);
+	}
+}
+
+void UMenuBase::RemoveButton(FIntPoint Coord)
+{
+	if (UNavigationWidget* Page = Cast<UNavigationWidget>(CurrentWidget))
+	{
+		Page->RemoveButton(Coord);
+	}
 }

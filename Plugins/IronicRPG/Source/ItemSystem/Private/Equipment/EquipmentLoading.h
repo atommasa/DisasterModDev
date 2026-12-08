@@ -43,15 +43,14 @@ namespace EquipmentLoading
 			});
 	}
 
-	inline bool ValidateItem(const UItemAsset* Item, FGameplayTag Slot, FString& Error)
+	inline bool ValidateItem(const UItemAsset* Item, const FEquipmentSlotDefinition& Slot, FString& Error)
 	{
 		if (!Item) { Error = TEXT("Item definition could not be loaded."); return false; }
 		if (Item->IsInstanced()) { Error = TEXT("Instanced equipment is not supported by counted slots."); return false; }
 		if (!Item->ValidateDefinition(Error)) { return false; }
-		const auto* Equippable = Cast<UItemFragment_Equippable>(Item->FindFragmentByClass(UItemFragment_Equippable::StaticClass()));
-		if (!Equippable || !Equippable->AllowedSlots.HasTagExact(Slot))
+		if (!Item->MatchesEquipmentSlot(Slot))
 		{
-			Error = TEXT("Item is not allowed in this equipment slot."); return false;
+			Error = TEXT("Item is incompatible with this equipment slot's rules."); return false;
 		}
 		const auto* Visual = Cast<UItemFragment_WorldVisual>(Item->FindFragmentByClass(UItemFragment_WorldVisual::StaticClass()));
 		if (Visual && !Visual->Mesh.IsNull() && !Visual->Mesh.Get())

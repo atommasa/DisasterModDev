@@ -71,6 +71,31 @@ FEquipmentSaveData UInventorySubsystem::GetCharacterEquipment(FRPGId CharacterId
 	return Data ? Data->Equipment : FEquipmentSaveData();
 }
 
+TMap<FRPGId, FEquipmentInventoryEntry> UInventorySubsystem::GetEquipmentInventorySnapshot() const
+{
+	TMap<FRPGId, FEquipmentInventoryEntry> Snapshot;
+	Snapshot.Reserve(ItemCounts.Num());
+	for (const TPair<FRPGId, int32>& Item : ItemCounts)
+	{
+		Snapshot.Add(Item.Key).AvailableQuantity = Item.Value;
+	}
+	if (const UCharacterSubsystem* Characters = GetEquipmentCharacters())
+	{
+		for (const auto& Character : Characters->CharacterDataMap)
+		{
+			for (const auto& Slot : Character.Value.Equipment.Slots)
+			{
+				if (FEquipmentInventoryEntry* Entry = Snapshot.Find(Slot.Value))
+				{
+					Entry->Assignments.Add({Character.Key, Slot.Key});
+					Entry->AvailableQuantity = FMath::Max(0, Entry->AvailableQuantity - 1);
+				}
+			}
+		}
+	}
+	return Snapshot;
+}
+
 FInventoryResult UInventorySubsystem::EquipItem(FRPGId CharacterId, FGameplayTag Slot, FRPGId ItemId)
 {
 	FInventoryResult Result = CheckOperation(ItemId);
@@ -79,13 +104,13 @@ FInventoryResult UInventorySubsystem::EquipItem(FRPGId CharacterId, FGameplayTag
 	const FCharacterSaveData* Data = Characters ? Characters->CharacterDataMap.Find(CharacterId) : nullptr;
 	const UCharacterAsset* Definition = URPGAssetLibrary::GetRPGAsset<UCharacterAsset>(CharacterId);
 	const UItemAsset* Item = URPGAssetLibrary::GetRPGAsset<UItemAsset>(ItemId);
+	const FEquipmentSlotDefinition* SlotDefinition = Definition ? Definition->FindEquipmentSlot(Slot) : nullptr;
 	FString Error;
-	if (!Data || !Definition || !Definition->ValidateEquipmentDefinitions(Error) ||
-		!Definition->GetEquipmentSlots().ContainsByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; }))
+	if (!Data || !SlotDefinition || !Definition->ValidateEquipmentDefinitions(Error))
 	{
 		return FInventoryResult::Make(EInventoryResult::Failed, TEXT("Character or equipment slot is invalid or not loaded."));
 	}
-	if (!EquipmentLoading::ValidateItem(Item, Slot, Error)) { return FInventoryResult::Make(EInventoryResult::Failed, Error); }
+	if (!EquipmentLoading::ValidateItem(Item, *SlotDefinition, Error)) { return FInventoryResult::Make(EInventoryResult::Failed, Error); }
 	if (Data->Equipment.bPendingInitialGrant)
 	{
 		return FInventoryResult::Make(EInventoryResult::Failed, TEXT("Prepare initial equipment before changing slots."));
@@ -101,7 +126,6 @@ FInventoryResult UInventorySubsystem::EquipItem(FRPGId CharacterId, FGameplayTag
 		}
 	}
 	const auto* Visual = Cast<UItemFragment_WorldVisual>(Item->FindFragmentByClass(UItemFragment_WorldVisual::StaticClass()));
-	const auto* SlotDefinition = Definition->GetEquipmentSlots().FindByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; });
 	if (Visual && Visual->Mesh.Get() && !SlotDefinition->SocketName.IsNone())
 	{
 		for (ABaseCharacter* Character : Characters->FindCharactersById(CharacterId))
@@ -137,6 +161,7 @@ FInventoryResult UInventorySubsystem::EquipItem(FRPGId CharacterId, FGameplayTag
 			}
 		}
 		OnEquipmentChanged.Broadcast(CharacterId, Slot);
+		OnInventoryViewChanged.Broadcast();
 	}
 	return FInventoryResult();
 }
@@ -164,6 +189,7 @@ FInventoryResult UInventorySubsystem::UnequipItem(FRPGId CharacterId, FGameplayT
 		TGuardValue<bool> Guard(bMutating, true);
 		Characters->SetCharacterEquipment(CharacterId, Equipment);
 		OnEquipmentChanged.Broadcast(CharacterId, Slot);
+		OnInventoryViewChanged.Broadcast();
 	}
 	if (bEquipmentInvalid) { PrepareEquipment(); }
 	return FInventoryResult();
@@ -222,20 +248,29 @@ void UInventorySubsystem::FinishEquipmentPreparation(uint64 Revision, const TMap
 		}
 		for (const auto& Slot : Pair.Value.Slots)
 		{
-			if (!Definition->GetEquipmentSlots().ContainsByPredicate([&Slot](const auto& Entry) { return Entry.Slot == Slot.Key; }))
+			const FEquipmentSlotDefinition* SlotDefinition = Definition->FindEquipmentSlot(Slot.Key);
+			if (!SlotDefinition)
 			{
 				Error = TEXT("Saved equipment references an undeclared slot."); break;
 			}
-			if (!EquipmentLoading::ValidateItem(URPGAssetLibrary::GetRPGAsset<UItemAsset>(Slot.Value), Slot.Key, Error)) { break; }
+			if (!EquipmentLoading::ValidateItem(URPGAssetLibrary::GetRPGAsset<UItemAsset>(Slot.Value), *SlotDefinition, Error))
+			{
+				Error = FString::Printf(TEXT("Character %s, slot %s, item %s. %s"),
+					*Pair.Key.ToString(), *Slot.Key.ToString(), *Slot.Value.ToString(), *Error);
+				break;
+			}
 			++Demand.FindOrAdd(Slot.Value);
 			if (Pair.Value.bPendingInitialGrant) { ++Grants.FindOrAdd(Slot.Value); }
 		}
 		if (!Error.IsEmpty()) { break; }
 	}
-	for (const auto& Pair : Demand)
+	if (Error.IsEmpty())
 	{
-		const int64 Owned = static_cast<int64>(GetItemCount(Pair.Key)) + Grants.FindRef(Pair.Key);
-		if (Owned < Pair.Value || Owned > MAX_int32) { Error = TEXT("Equipment ownership is insufficient or would overflow."); break; }
+		for (const auto& Pair : Demand)
+		{
+			const int64 Owned = static_cast<int64>(GetItemCount(Pair.Key)) + Grants.FindRef(Pair.Key);
+			if (Owned < Pair.Value || Owned > MAX_int32) { Error = TEXT("Equipment ownership is insufficient or would overflow."); break; }
+		}
 	}
 	bEquipmentLoading = false;
 	bEquipmentInvalid = !Error.IsEmpty();
@@ -256,4 +291,5 @@ void UInventorySubsystem::FinishEquipmentPreparation(uint64 Revision, const TMap
 	}
 	if (!Grants.IsEmpty()) { OnInventoryRestored.Broadcast(); }
 	OnEquipmentPrepared.Broadcast(FInventoryResult());
+	OnInventoryViewChanged.Broadcast();
 }

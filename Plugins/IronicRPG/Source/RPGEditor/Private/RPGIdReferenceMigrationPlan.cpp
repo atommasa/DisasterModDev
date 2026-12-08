@@ -83,7 +83,7 @@ namespace
 			{
 				OutEdit.Writer = ERPGIdReferenceMigrationWriter::BlueprintTemplateProperty;
 			}
-			else if (Hit.PropertyPath.StartsWith(TEXT("Graph[")))
+			else if (Hit.PropertyPath.StartsWith(TEXT("Graph[")) && Hit.PropertyPath.Contains(TEXT("].Pin[")))
 			{
 				OutEdit.Writer = ERPGIdReferenceMigrationWriter::BlueprintGraphLiteral;
 			}

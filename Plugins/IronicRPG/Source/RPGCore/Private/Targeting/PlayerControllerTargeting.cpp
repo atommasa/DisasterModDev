@@ -1,7 +1,7 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #include "Controllers/RPGPlayerController.h"
 #include "Characters/CharacterControlComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "CoreGlobals.h"
 #include "Targeting/CombatTargetingLibrary.h"
 #include "Targeting/CombatTargetingProfile.h"
@@ -114,9 +114,9 @@ void ARPGPlayerController::FlushPressedKeys()
 	ClearInputState(true);
 }
 
-void ARPGPlayerController::ClearInputState(bool bFlushEnginePressedKeys)
+void ARPGPlayerController::ClearInputState(bool bFlushEnginePressedKeys, bool bPreserveHeldMovement)
 {
-	PendingHeldMovementKeys.Reset();
+	if (!bPreserveHeldMovement) { PendingHeldMovementKeys.Reset(); }
 	if (APawn* InputPawn = GetPawn())
 	{
 		if (auto* ASC = InputPawn->FindComponentByClass<URPGAbilitySystemComponent>()) { ASC->CancelAllInputEvents(); }

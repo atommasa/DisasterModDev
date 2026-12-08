@@ -6,10 +6,15 @@
 #include "Components/ActorComponent.h"
 #include "Characters/CombatSignalSubsystem.h"
 #include "Controllers/EngagementSelectionContext.h"
+#include "DataTypes/RPGId.h"
+#include "PartyFollow/CombatPartySwitchTypes.h"
 #include "PartyCollaborationComponent.generated.h"
 
 class ABaseCharacter;
+class ACharacter;
+class ARPGPlayerController;
 class UCombatComponent;
+struct FActiveCombatPartySwitch;
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnPartyCombatSignalChanged);
 
@@ -116,9 +121,8 @@ struct RPGAI_API FPartyFollowTarget
  * Records a recent trajectory while acting as the party leader and provides
  * navigation-projected follow targets while acting as a follower.
  *
- * This component never moves its owner. An AI task is expected to periodically
- * call GetFollowTarget and pass the returned location to the path following
- * system.
+ * Follow targets are consumed by the AI task. Combat party switching directs
+ * both participants for the duration of an accepted switch.
  */
 UCLASS(ClassGroup = (Party), meta = (BlueprintSpawnableComponent))
 class RPGAI_API UPartyCollaborationComponent : public UActorComponent, public IEngagementSelectionContextProvider
@@ -182,6 +186,10 @@ public:
 	/** Cheap scheduling hint; does not resolve or change the follow target. */
 	bool IsFollowLeaderMoving() const;
 
+	/** Keeps the movement policy scoped to the active StateTree follow state. */
+	void SetStateTreeFollowActive(bool bActive);
+	bool IsNearFollowPlayer() const;
+
 	/** Finalizes this formation once the new leader starts moving; retains the supplied longitudinal order. */
 	void PrepareFormationActivation(TConstArrayView<UPartyCollaborationComponent*> Followers);
 
@@ -191,6 +199,48 @@ public:
 	{
 		return TrajectoryPoints;
 	}
+
+public:
+	UFUNCTION(BlueprintCallable, Category = "Combat Party Switch")
+	ECombatPartySwitchRequestResult RequestCombatPartySwitch(
+		UPARAM(meta=(IdType="Character")) FRPGId TargetId, ECombatPartySwitchMode Mode, FGuid& RequestId);
+
+	// Special presentations can signal before or after the characters arrive.
+	UFUNCTION(BlueprintCallable, Category = "Combat Party Switch")
+	bool NotifyCombatPartySwitchPresentationReady(FGuid RequestId);
+
+	UFUNCTION(BlueprintCallable, Category = "Combat Party Switch")
+	bool CancelCombatPartySwitch(FGuid RequestId);
+
+	UFUNCTION(BlueprintPure, Category = "Combat Party Switch")
+	bool IsCombatPartySwitchParticipant() const;
+
+public:
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Combat Party Switch")
+	FCombatPartySwitchSettings CombatPartySwitchSettings;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat Party Switch")
+	FOnCombatPartySwitchPhaseChanged OnCombatPartySwitchPhaseChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat Party Switch")
+	FOnCombatPartySwitchOpacityChanged OnCombatPartySwitchOpacityChanged;
+
+	UPROPERTY(BlueprintAssignable, Category = "Combat Party Switch")
+	FOnCombatPartySwitchFinished OnCombatPartySwitchFinished;
+
+private:
+	friend class URPGAISubsystem;
+	ECombatPartySwitchRequestResult RequestCombatPartySwitchInternal(FRPGId TargetId, ECombatPartySwitchMode Mode, FGuid& RequestId,
+		ARPGPlayerController* DownedController = nullptr, FGuid DeathRequestId = FGuid());
+	void TickCombatPartySwitch(float DeltaTime);
+	void FinishCombatPartySwitch(ECombatPartySwitchResult Result);
+	void PublishCombatPartySwitchPhase(const FActiveCombatPartySwitch& Switch);
+	void PublishCombatPartySwitchOpacity(const FActiveCombatPartySwitch& Switch, float Opacity);
+	void RefreshPartyTick();
+
+private:
+	TSharedPtr<FActiveCombatPartySwitch> ActiveCombatPartySwitch;
+	bool bEndingPartyCollaboration = false;
 
 public: // Party combat clues
 	virtual void GetPartyCombatCandidates(TArray<AActor*>& OutCandidates) const override;
@@ -240,7 +290,7 @@ protected:
 	void RecordTrajectoryPoint(const FVector& Location);
 	void TrimTrajectory();
 	void InitializeFollowPreference(int32 InFollowOrder);
-	void UpdateFollowerState(float DistanceToLeader, bool bLeaderIsStationary);
+	void UpdateFollowerState(float DistanceToLeader, bool bLeaderIsStationary, bool bUseDistanceAvoidance);
 	void SetFollowState(EPartyFollowState NewState);
 	bool IsLeaderStationary() const;
 	bool HasFormationActivated() const;
@@ -277,6 +327,15 @@ protected:
 	virtual bool ProjectCandidateToNavigation(
 		const FVector& Candidate,
 		FVector& OutProjectedLocation) const;
+
+private:
+	ACharacter* RefreshPlayerPassage();
+	bool TryBuildPlayerAvoidanceTarget(const ACharacter& Player, FPartyFollowTarget& OutTarget);
+	bool ProjectFollowPosition(const FVector& Candidate, FVector& OutProjectedLocation, bool bRequireDirectPath) const;
+
+private:
+	bool bStateTreeFollowActive = false;
+	FVector PlayerAvoidanceDirection = FVector::ZeroVector;
 
 protected:
 	TArray<TWeakObjectPtr<UPartyCollaborationComponent>> PendingFormationFollowers;

@@ -10,7 +10,7 @@
 #include "Targeting/AbilityTask_MeleeContactWindow.h"
 #include "Characters/CombatSignalSubsystem.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/AnimNotify_TriggerEffect.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"

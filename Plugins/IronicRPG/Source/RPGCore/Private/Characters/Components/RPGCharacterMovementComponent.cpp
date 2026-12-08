@@ -23,9 +23,64 @@ URPGCharacterMovementComponent::URPGCharacterMovementComponent()
 
 void URPGCharacterMovementComponent::RequestDirectMove(const FVector& MoveVelocity, bool bForceMaxSpeed)
 {
+	if (HasPartySwitchMovement()) { return; }
 	// Direct path following bypasses the pawn input vector, including airborne air-control requests.
 	bHasDirectMovementInput = !MoveVelocity.IsNearlyZero();
 	Super::RequestDirectMove(MoveVelocity, bForceMaxSpeed);
+}
+
+void URPGCharacterMovementComponent::RequestPathMove(const FVector& MoveInput)
+{
+	if (!HasPartySwitchMovement()) { Super::RequestPathMove(MoveInput); }
+}
+
+float URPGCharacterMovementComponent::GetMaxSpeed() const
+{
+	// The AI and player keep their own walk speeds while the switch drives movement.
+	return HasPartySwitchMovement() && IsMovingOnGround() ? PartySwitchMoveSpeed : Super::GetMaxSpeed();
+}
+
+bool URPGCharacterMovementComponent::TryBeginPartySwitchMovement(UObject* Source, FGuid RequestId, float MoveSpeed)
+{
+	if (!IsValid(Source) || !RequestId.IsValid() || !FMath::IsFinite(MoveSpeed) || MoveSpeed <= 0.0f
+		|| bEndingPlay || HasPartySwitchMovement() || !IsMovingOnGround())
+	{
+		return false;
+	}
+	PartySwitchMovementSource = Source;
+	PartySwitchMovementId = RequestId;
+	PartySwitchMoveSpeed = MoveSpeed;
+	ConsumeInputVector();
+	TargetDirection = FVector::ZeroVector;
+	StopMovementImmediately();
+	return true;
+}
+
+bool URPGCharacterMovementComponent::SetPartySwitchVelocity(const UObject* Source, FGuid RequestId, const FVector& MoveVelocity)
+{
+	if (bEndingPlay || PartySwitchMovementSource.Get() != Source || PartySwitchMovementId != RequestId || !IsMovingOnGround()) { return false; }
+	TargetDirection = MoveVelocity.GetSafeNormal2D();
+	bHasDirectMovementInput = !TargetDirection.IsNearlyZero();
+	if (bHasDirectMovementInput) { Super::RequestDirectMove(MoveVelocity, false); }
+	else { StopMovementImmediately(); }
+	return true;
+}
+
+bool URPGCharacterMovementComponent::EndPartySwitchMovement(const UObject* Source, FGuid RequestId)
+{
+	if (PartySwitchMovementSource.Get(true) != Source || PartySwitchMovementId != RequestId) { return false; }
+	PartySwitchMovementSource.Reset();
+	PartySwitchMovementId.Invalidate();
+	PartySwitchMoveSpeed = 0.0f;
+	TargetDirection = FVector::ZeroVector;
+	StopActiveMovement();
+	if (IsMovingOnGround() && !HasAnimRootMotion() && !HasRootMotionSources()) { StopMovementImmediately(); }
+	return true;
+}
+
+bool URPGCharacterMovementComponent::ShouldComputeAccelerationToReachRequestedVelocity(float RequestedSpeed) const
+{
+	return !HasPartySwitchMovement() && Super::ShouldComputeAccelerationToReachRequestedVelocity(RequestedSpeed);
 }
 
 void URPGCharacterMovementComponent::StopActiveMovement()
@@ -99,6 +154,9 @@ void URPGCharacterMovementComponent::EndPlay(const EEndPlayReason::Type EndPlayR
 	bEndingPlay = true;
 	FinishActionApproach(EAbilityApproachResult::OwnershipLost);
 	CastingMovementLocks.Reset();
+	PartySwitchMovementSource.Reset();
+	PartySwitchMovementId.Invalidate();
+	PartySwitchMoveSpeed = 0.0f;
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -149,7 +207,7 @@ void URPGCharacterMovementComponent::TickComponent(float DeltaTime, ELevelTick T
 
 void URPGCharacterMovementComponent::CharacterMove(const FVector& Direction, float Scale)
 {
-	if (!RPGCharacterOwner || Scale == 0.0f || Direction.IsNearlyZero())
+	if (!RPGCharacterOwner || HasPartySwitchMovement() || Scale == 0.0f || Direction.IsNearlyZero())
 	{
 		return;
 	}

@@ -150,7 +150,7 @@ namespace
 		}
 		else
 		{
-			Audit.Message = LOCTEXT("Unique", "No collision in saved and loaded workspace owners. This is not a reference or saved-data validation.");
+			Audit.Message = LOCTEXT("Unique", "No owner collision.");
 		}
 		return Audit;
 	}
@@ -303,7 +303,7 @@ FRPGIdClaimResult FRPGIdClaimEditor::Inspect(const TArray<TWeakObjectPtr<UObject
 	const URPGPrimaryAsset& Owner = *GetOwner(Owners);
 	if (Owner.GetId().Id.IsNone())
 	{
-		return Result(ERPGIdClaimResult::Unclaimed, LOCTEXT("Unclaimed", "Unclaimed. Enter a candidate and Check; only Apply changes the asset."));
+		return Result(ERPGIdClaimResult::Unclaimed, LOCTEXT("Unclaimed", "Unclaimed."));
 	}
 	if (!ValidCandidate(Owner, Owner.GetId()))
 	{

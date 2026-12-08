@@ -59,6 +59,8 @@ void UGameZoneSubsystem::ResetArrival()
 	ArrivalPawn.Reset();
 	ArrivalSaveRequestId = 0;
 	PendingTravelMap.Reset();
+	PendingEncounterLoad.Reset();
+	EncounterLoadSource.Reset();
 	Release.ExecuteIfBound();
 }
 

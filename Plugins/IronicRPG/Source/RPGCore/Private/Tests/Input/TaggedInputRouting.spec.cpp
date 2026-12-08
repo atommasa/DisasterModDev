@@ -1,6 +1,6 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Tests/Abilities/AbilityQueryTestTypes.h"
 #include "Controllers/RPGPlayerController.h"
 #include "Engine/Engine.h"

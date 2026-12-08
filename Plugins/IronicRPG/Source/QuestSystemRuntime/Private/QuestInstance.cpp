@@ -28,11 +28,35 @@ bool UQuestInstance::Prepare(UQuestSubsystem* Owner, TSubclassOf<UQuest> Class, 
 	if (!World || !World->IsGameWorld() || World->bIsTearingDown || World->IsBeingCleanedUp() || World->GetGameInstance() != Owner->GetGameInstance())
 	{ LastDiagnostic = TEXT("Quest context must belong to this GameInstance's active game world."); return false; }
 	const auto* Definition = Class->GetDefaultObject<UQuest>();
+	CompletionRewards = Definition->CompletionRewards;
+	RetireEncountersOnSuccess = Definition->RetireEncountersOnSuccess;
 	QuestId = Definition->GetId();
 	if (!UQuestSubsystem::IsValidQuestId(QuestId))
 	{ LastDiagnostic = TEXT("Quest Id must use q followed by exactly four digits."); return false; }
 	const auto* Source = Definition->GetRuntimeGraph();
 	if (!QuestRuntime::ValidateGraph(Source, NodeIndices, LastDiagnostic)) { return false; }
+	if (!Definition->BlockAcceptanceWhenCleared.IsEmpty())
+	{
+		const auto* Encounters = IEnemyEncounterProvider::Find(World);
+		for (const FEnemyEncounterKey& Key : Definition->BlockAcceptanceWhenCleared)
+		{
+			if (!Key.IsValid() || !Encounters)
+			{
+				LastDiagnostic = TEXT("The Enemy Encounter acceptance rule needs a valid key and an available save provider.");
+				return false;
+			}
+			if (Encounters->IsEnemyEncounterCleared(*World, Key))
+			{
+				LastDiagnostic = TEXT("This Quest's Enemy Encounter has already been cleared.");
+				return false;
+			}
+		}
+	}
+	if (RetireEncountersOnSuccess.ContainsByPredicate([](const FEnemyEncounterKey& Key) { return !Key.IsValid(); }))
+	{
+		LastDiagnostic = TEXT("Each Enemy Encounter retired on success needs a Zone Id and an Encounter Id.");
+		return false;
+	}
 	if (!Definition->Prerequisites.Evaluate(const_cast<UQuest*>(Definition), InContext, LastDiagnostic))
 	{
 		if (LastDiagnostic.IsEmpty()) { LastDiagnostic = TEXT("Quest prerequisites are not met."); }
@@ -45,6 +69,8 @@ bool UQuestInstance::Prepare(UQuestSubsystem* Owner, TSubclassOf<UQuest> Class, 
 	Context = InContext; ExecutionWorld = World;
 	InstanceId = FGuid::NewGuid();
 	DisplayName = Definition->GetDisplayName().IsEmpty() ? FText::FromName(Class->GetFName()) : Definition->GetDisplayName();
+	Description = Definition->GetDescription();
+	Category = Definition->QuestCategory.Tag;
 	Status = EQuestStatus::Active;
 	PendingNodeId = Graph->EntryNodeGuid;
 	return true;
@@ -139,7 +165,11 @@ void UQuestInstance::EnterNode(FGuid NodeId)
 		Goal->OnFinished.AddDynamic(this, &UQuestInstance::HandleObjectiveFinished);
 	}
 	OnGroupChanged.Broadcast(this, NodeId);
-	if (Manager.IsValid()) { Manager->OnQuestGroupChanged.Broadcast(this, NodeId); }
+	if (UQuestSubsystem* Service = Manager.Get())
+	{
+		Service->OnQuestGroupChanged.Broadcast(this, NodeId);
+		Service->QuestJournalChanged.Broadcast();
+	}
 	for (UQuestObjective* Goal : CurrentObjectives)
 	{
 		if (bFinishRequested) { break; }
@@ -165,7 +195,11 @@ void UQuestInstance::UpdateObjective(UQuestObjective* Objective)
 void UQuestInstance::DispatchObjective(const FQuestObjectiveView& View)
 {
 	OnObjectiveChanged.Broadcast(this, View);
-	if (Manager.IsValid()) { Manager->OnQuestObjectiveChanged.Broadcast(this, View); }
+	if (UQuestSubsystem* Service = Manager.Get())
+	{
+		Service->OnQuestObjectiveChanged.Broadcast(this, View);
+		if (Status == EQuestStatus::Active) { Service->QuestJournalChanged.Broadcast(); }
+	}
 }
 
 void UQuestInstance::HandleObjectiveProgress(UQuestObjective* Objective, float)
@@ -225,13 +259,14 @@ void UQuestInstance::Finalize(EQuestStatus Result, EQuestEndReason Reason)
 	Status = Result; EndReason = Reason; bFinishRequested = false;
 	PendingViews.Reset(); NotificationIndex = 0;
 	ReleaseDialogueWait(true);
-	CloseGroup(); Context.Reset(); ExecutionWorld.Reset();
+	CloseGroup(); Context.Reset();
 	DialogueSourceTrigger.Reset(); DialogueSourceClass = nullptr;
 	while (NotificationIndex < PendingViews.Num())
 	{ const auto View = PendingViews[NotificationIndex++]; DispatchObjective(View); }
 	PendingViews.Reset();
 	TStrongObjectPtr<UQuestSubsystem> Service(Manager.Get());
 	if (Service.IsValid()) { Service->CommitFinished(this); }
+	ExecutionWorld.Reset();
 	OnFinished.Broadcast(this, Status, EndReason);
 	if (Service.IsValid()) { Service->OnQuestEnded.Broadcast(this, Status, EndReason); }
 	OnGroupChanged.Clear(); OnObjectiveChanged.Clear(); OnFinished.Clear();

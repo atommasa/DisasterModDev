@@ -3,6 +3,7 @@
 #include "RPGIdReferenceAudit.h"
 
 #include "RPGIdBlueprintReferenceIndex.h"
+#include "RPGIdBlueprintAssetType.h"
 #include "HAL/IConsoleManager.h"
 
 #include "Assets/RPGPrimaryAsset.h"
@@ -20,6 +21,8 @@
 #include "Engine/World.h"
 #include "Engine/WorldInitializationValues.h"
 #include "EngineUtils.h"
+#include "K2Node_FunctionEntry.h"
+#include "K2Node_MakeStruct.h"
 #include "Misc/ConfigCacheIni.h"
 #include "UObject/Package.h"
 #include "UObject/UObjectHash.h"
@@ -194,15 +197,9 @@ namespace
 		return End && FString(End).TrimStartAndEnd().IsEmpty();
 	}
 
-	bool IsRPGIdStructPin(const UEdGraphPin& Pin)
+	FString GraphPinPath(const UEdGraph& Graph, const UEdGraphNode& Node, const FString& PinName, const TCHAR* Kind = TEXT("Pin"))
 	{
-		return Pin.PinType.PinCategory == UEdGraphSchema_K2::PC_Struct
-			&& Pin.PinType.PinSubCategoryObject == FRPGId::StaticStruct() && !Pin.PinType.IsContainer();
-	}
-
-	FString GraphPinPath(const UEdGraph& Graph, const UEdGraphNode& Node, const FString& PinName)
-	{
-		return FString::Printf(TEXT("Graph[%s].Node[%s].Pin[%s]"), *Graph.GetName(), *Node.GetName(), *PinName);
+		return FString::Printf(TEXT("Graph[%s].Node[%s].%s[%s]"), *Graph.GetName(), *Node.GetName(), Kind, *PinName);
 	}
 
 	const UEdGraphPin* FindSplitIdPin(const UEdGraphPin& ParentPin)
@@ -231,7 +228,35 @@ namespace
 		return nullptr;
 	}
 
-	void ExtractBlueprintGraphPinEvidence(UBlueprint& Blueprint, const FString& Source,
+	bool IsStaticInput(const UEdGraphPin* Pin)
+	{
+		return Pin && Pin->Direction == EGPD_Input && !Pin->bOrphanedPin && !Pin->bDefaultValueIsIgnored && !Pin->HasAnyConnections();
+	}
+
+	void AppendGraphLiteral(const FString& Text, bool bName, const FString& Source, const FString& Path,
+		RPGIdReferencePrivate::FRPGIdBlueprintEvidence& OutEvidence)
+	{
+		if (Text.IsEmpty())
+		{
+			return;
+		}
+
+		FRPGId Value;
+		if (bName)
+		{
+			// K2 stores name pin defaults as raw names.
+			Value.Id = FName(*Text);
+		}
+		else if (!ImportRPGId(Text, Value))
+		{
+			OutEvidence.Issues.Add({ RPGIdReferencePrivate::ERPGIdReferenceIssueCode::MalformedBlueprintGraphPin, Source, Path });
+			return;
+		}
+
+		OutEvidence.References.Add({ Value, Source, Path });
+	}
+
+	void ExtractBlueprintGraphPinEvidence(const UBlueprint& Blueprint, const FString& Source,
 		RPGIdReferencePrivate::FRPGIdBlueprintEvidence& OutEvidence)
 	{
 		TArray<UEdGraph*> Graphs;
@@ -248,61 +273,48 @@ namespace
 				{
 					continue;
 				}
+				if (const UK2Node_FunctionEntry* Entry = Cast<UK2Node_FunctionEntry>(Node))
+				{
+					for (const TSharedPtr<FUserPinInfo>& Parameter : Entry->UserDefinedPins)
+					{
+						if (Parameter && Parameter->DesiredPinDirection == EGPD_Output && RPGIdBlueprintAssetType::IsSingleRPGId(Parameter->PinType))
+						{
+							const FString Path = GraphPinPath(*Graph, *Node, Parameter->PinName.ToString(), TEXT("FunctionInput"));
+							AppendGraphLiteral(Parameter->PinDefaultValue, false, Source, Path, OutEvidence);
+						}
+					}
+				}
+				if (const UK2Node_MakeStruct* Make = Cast<UK2Node_MakeStruct>(Node); Make && Make->StructType == FRPGId::StaticStruct())
+				{
+					const UEdGraphPin* IdPin = Make->FindPin(GET_MEMBER_NAME_CHECKED(FRPGId, Id), EGPD_Input);
+					if (IsStaticInput(IdPin) && IdPin->PinType.PinCategory == UEdGraphSchema_K2::PC_Name && !IdPin->PinType.IsContainer())
+					{
+						const FString Path = GraphPinPath(*Graph, *Node, IdPin->PinName.ToString(), TEXT("StructIdInput"));
+						AppendGraphLiteral(IdPin->GetDefaultAsString(), true, Source, Path, OutEvidence);
+					}
+				}
 				for (const UEdGraphPin* Pin : Node->Pins)
 				{
-					if (!Pin || Pin->Direction != EGPD_Input || Pin->bOrphanedPin || Pin->bDefaultValueIsIgnored
-						|| !IsRPGIdStructPin(*Pin) || Pin->HasAnyConnections())
+					if (!IsStaticInput(Pin) || !RPGIdBlueprintAssetType::IsSingleRPGId(Pin->PinType))
 					{
 						continue;
 					}
 
-					FRPGId Value;
-					FString DisplayPinName = Pin->PinName.ToString();
 					if (Pin->SubPins.IsEmpty())
 					{
-						const FString DefaultValue = Pin->GetDefaultAsString();
-						if (DefaultValue.IsEmpty())
-						{
-							continue;
-						}
-						if (!ImportRPGId(DefaultValue, Value))
-						{
-							OutEvidence.Issues.Add({ RPGIdReferencePrivate::ERPGIdReferenceIssueCode::MalformedBlueprintGraphPin,
-								FSoftObjectPath(&Blueprint).ToString(), GraphPinPath(*Graph, *Node, DisplayPinName) });
-							continue;
-						}
+						AppendGraphLiteral(Pin->GetDefaultAsString(), false, Source, GraphPinPath(*Graph, *Node, Pin->PinName.ToString()), OutEvidence);
+						continue;
 					}
-					else
+					const UEdGraphPin* IdPin = FindSplitIdPin(*Pin);
+					const FString Path = GraphPinPath(*Graph, *Node, Pin->PinName.ToString() + TEXT(".Id"));
+					if (!IdPin)
 					{
-						const UEdGraphPin* IdPin = FindSplitIdPin(*Pin);
-						DisplayPinName += TEXT(".Id");
-						if (!IdPin)
-						{
-							OutEvidence.Issues.Add({ RPGIdReferencePrivate::ERPGIdReferenceIssueCode::MalformedBlueprintGraphPin,
-								FSoftObjectPath(&Blueprint).ToString(), GraphPinPath(*Graph, *Node, DisplayPinName) });
-							continue;
-						}
-						if (IdPin->HasAnyConnections())
-						{
-							continue;
-						}
-						const FString DefaultValue = IdPin->GetDefaultAsString();
-						if (DefaultValue.IsEmpty())
-						{
-							continue;
-						}
-						const FProperty* IdProperty = FRPGId::StaticStruct()->FindPropertyByName(GET_MEMBER_NAME_CHECKED(FRPGId, Id));
-						FName ParsedId;
-						const TCHAR* End = IdProperty ? IdProperty->ImportText_Direct(*DefaultValue, &ParsedId, nullptr, PPF_None, nullptr) : nullptr;
-						if (!End || !FString(End).TrimStartAndEnd().IsEmpty())
-						{
-							OutEvidence.Issues.Add({ RPGIdReferencePrivate::ERPGIdReferenceIssueCode::MalformedBlueprintGraphPin,
-								FSoftObjectPath(&Blueprint).ToString(), GraphPinPath(*Graph, *Node, DisplayPinName) });
-							continue;
-						}
-						Value = FRPGId(ParsedId);
+						OutEvidence.Issues.Add({ RPGIdReferencePrivate::ERPGIdReferenceIssueCode::MalformedBlueprintGraphPin, Source, Path });
 					}
-					OutEvidence.References.Add({ Value, Source, GraphPinPath(*Graph, *Node, DisplayPinName) });
+					else if (IsStaticInput(IdPin))
+					{
+						AppendGraphLiteral(IdPin->GetDefaultAsString(), true, Source, Path, OutEvidence);
+					}
 				}
 			}
 		}
@@ -521,6 +533,13 @@ RPGIdReferencePrivate::FRPGIdBlueprintEvidence RPGIdReferencePrivate::ExtractBlu
 	}
 
 	ExtractBlueprintGraphPinEvidence(Blueprint, Source, Evidence);
+	return Evidence;
+}
+
+RPGIdReferencePrivate::FRPGIdBlueprintEvidence RPGIdReferencePrivate::ExtractBlueprintGraphEvidence(const UBlueprint& Blueprint)
+{
+	FRPGIdBlueprintEvidence Evidence;
+	ExtractBlueprintGraphPinEvidence(Blueprint, TEXT("Blueprint:") + FSoftObjectPath(&Blueprint).ToString(), Evidence);
 	return Evidence;
 }
 

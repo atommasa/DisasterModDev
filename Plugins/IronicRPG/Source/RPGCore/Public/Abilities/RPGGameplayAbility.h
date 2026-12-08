@@ -208,5 +208,7 @@ private:
 	TWeakObjectPtr<URPGCharacterMovementComponent> CastingMovementComponent;
 	FGuid CastingMovementLockHandle;
 	uint64 RPGActivationSerial = 0;
+	TWeakObjectPtr<class UCombatComponent> DeathPresentationSource;
+	FGuid DeathPresentationRequestId;
 
 };

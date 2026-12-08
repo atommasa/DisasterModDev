@@ -5,6 +5,43 @@
 #include "RPGSettings.h"
 #include "Assets/RPGAssetManager.h"
 
+#if WITH_EDITOR
+#include "Serialization/Archive.h"
+#include "UObject/SoftObjectPath.h"
+#include "UObject/UnrealType.h"
+
+void FRPGId::PostSerialize(const FArchive& Ar)
+{
+	if (!Ar.IsSaving() || !Ar.IsPersistent() || Ar.IsCooking() || !IsValid())
+	{
+		return;
+	}
+
+	const FProperty* Property = Ar.GetSerializedProperty();
+	if (Property && Property->HasMetaData(ID_CLAIM_TAG))
+	{
+		return;
+	}
+
+	if (!Property)
+	{
+		// UK2Node temporarily serializes root struct pin strings to gather soft references, including connected pins.
+		// The Blueprint graph scanner owns searchable names for those pins.
+		FName PackageName;
+		FName PropertyName;
+		ESoftObjectPathCollectType CollectType;
+		ESoftObjectPathSerializeType SerializeType;
+		if (FSoftObjectPathThreadContext::Get().GetSerializationOptions(PackageName, PropertyName, CollectType, SerializeType)
+			&& SerializeType == ESoftObjectPathSerializeType::SkipSerializeIfArchiveHasSize)
+		{
+			return;
+		}
+	}
+
+	Ar.MarkSearchableName(StaticStruct(), Id);
+}
+#endif
+
 int32 FRPGId::GetNumeric() const
 {
 	const URPGSettings* RPGSettings = URPGSettings::GetRPGSettings();

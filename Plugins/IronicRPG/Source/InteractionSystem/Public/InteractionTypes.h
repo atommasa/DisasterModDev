@@ -7,6 +7,7 @@
 #include "GameplayTagContainer.h"
 #include "Items/ItemInstanceTypes.h"
 #include "Conditions/RPGConditionQuery.h"
+#include "Templates/SubclassOf.h"
 #include "InteractionTypes.generated.h"
 
 class UTexture2D;
@@ -71,6 +72,14 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
 	TSoftObjectPtr<UTexture2D> Icon;
+
+	// The prompt widget shown for this target. None uses the default interaction prompt.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction", meta=(AllowedClasses="/Script/RPGGameplay.InteractionPromptWidget"))
+	TSubclassOf<UObject> PromptWidgetClass;
+
+	// The prompt label. An empty value uses the interaction's display name.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
+	FText PromptText;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Interaction")
 	bool bInitiallyEnabled = true;
@@ -138,6 +147,12 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Category="Interaction")
 	TSoftObjectPtr<UTexture2D> Icon;
+
+	UPROPERTY(BlueprintReadOnly, Category="Interaction")
+	TSubclassOf<UObject> PromptWidgetClass;
+
+	UPROPERTY(BlueprintReadOnly, Category="Interaction")
+	FText PromptText;
 
 	UPROPERTY(BlueprintReadOnly, Category="Interaction")
 	bool bEnabled = false;

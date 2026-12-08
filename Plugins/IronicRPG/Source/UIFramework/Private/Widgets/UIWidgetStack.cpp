@@ -8,7 +8,13 @@
 
 bool UUIWidgetStack::PushWidget(UWidgetBase* Widget, bool bClosePreviousWidget)
 {
-    if (!IsValid(Widget) || WidgetStack.Contains(Widget))
+    return PushWidgetInternal(Widget, bClosePreviousWidget, FGameplayTag());
+}
+
+bool UUIWidgetStack::PushWidgetInternal(UWidgetBase* Widget, bool bClosePreviousWidget, FGameplayTag MenuAuthorityTag)
+{
+    FGameplayTag ExistingAuthorityTag;
+    if (!IsValid(Widget) || ContainsWidget(Widget) || (MenuAuthorityTag.IsValid() && GetMenuAuthorityWidget(ExistingAuthorityTag)))
     {
         return false;
     }
@@ -25,8 +31,6 @@ bool UUIWidgetStack::PushWidget(UWidgetBase* Widget, bool bClosePreviousWidget)
         return false;
     }
 
-    UWidgetBase* PreviousTop = GetTopWidget();
-
     UOverlaySlot* NewSlot = AddChildToOverlay(Widget);
 
     if (!NewSlot)
@@ -40,21 +44,38 @@ bool UUIWidgetStack::PushWidget(UWidgetBase* Widget, bool bClosePreviousWidget)
         return false;
     }
 
+    // Building the Slate child can run Blueprint Construct and push another page.
+    if (Widget->GetParent() != this)
+    {
+        return false;
+    }
+
+    if (MenuAuthorityTag.IsValid() && GetMenuAuthorityWidget(ExistingAuthorityTag))
+    {
+        Widget->RemoveFromParent();
+        return false;
+    }
+
     NewSlot->SetHorizontalAlignment(HAlign_Fill);
     NewSlot->SetVerticalAlignment(VAlign_Fill);
 
-    UWidgetBase* HiddenPreviousWidget = nullptr;
-    if (bClosePreviousWidget && PreviousTop)
+    UWidgetBase* HiddenPreviousWidget = bClosePreviousWidget ? GetTopWidget() : nullptr;
+    WidgetStack.Add({Widget, HiddenPreviousWidget, MenuAuthorityTag});
+    Widget->SetVisibility(ESlateVisibility::Visible);
+    if (ContainsWidget(Widget) && ContainsWidget(HiddenPreviousWidget))
     {
-        PreviousTop->SetVisibility(ESlateVisibility::Hidden);
-        PreviousTop->NotifyHiddenByStack();
-        HiddenPreviousWidget = PreviousTop;
+        HiddenPreviousWidget->SetVisibility(ESlateVisibility::Hidden);
+        if (ContainsWidget(Widget) && ContainsWidget(HiddenPreviousWidget))
+        {
+            HiddenPreviousWidget->NotifyHiddenByStack();
+        }
     }
 
-    WidgetStack.Add(Widget);
-    HiddenPreviousWidgets.Add(HiddenPreviousWidget);
+    if (!ContainsWidget(Widget))
+    {
+        return false;
+    }
 
-    Widget->SetVisibility(ESlateVisibility::Visible);
     Widget->NotifyPushedToStack();
 
     return true;
@@ -68,13 +89,7 @@ UWidgetBase* UUIWidgetStack::PopWidget()
         return nullptr;
     }
 
-    UWidgetBase* HiddenPreviousWidget = HiddenPreviousWidgets.Pop();
-    WidgetStack.Pop();
-
-    PoppedWidget->NotifyPoppedFromStack();
-    PoppedWidget->RemoveFromParent();
-
-    RestoreHiddenPreviousWidget(HiddenPreviousWidget);
+    RemoveWidget(PoppedWidget);
 
     return PoppedWidget;
 }
@@ -86,15 +101,14 @@ bool UUIWidgetStack::RemoveWidget(UWidgetBase* Widget)
         return false;
     }
 
-    const int32 WidgetIndex = WidgetStack.IndexOfByKey(Widget);
+    const int32 WidgetIndex = WidgetStack.IndexOfByPredicate([Widget](const FUIWidgetStackEntry& Entry) { return Entry.Widget == Widget; });
     if (WidgetIndex == INDEX_NONE)
     {
         return false;
     }
 
-    UWidgetBase* HiddenPreviousWidget = HiddenPreviousWidgets[WidgetIndex];
+    UWidgetBase* HiddenPreviousWidget = WidgetStack[WidgetIndex].HiddenPreviousWidget;
     WidgetStack.RemoveAt(WidgetIndex);
-    HiddenPreviousWidgets.RemoveAt(WidgetIndex);
 
     Widget->NotifyPoppedFromStack();
     Widget->RemoveFromParent();
@@ -114,6 +128,10 @@ bool UUIWidgetStack::PopToWidget(UWidgetBase* Widget)
     while (GetTopWidget() != Widget)
     {
         PopWidget();
+        if (!ContainsWidget(Widget))
+        {
+            return false;
+        }
     }
 
     return true;
@@ -129,17 +147,29 @@ void UUIWidgetStack::ClearWidgets()
 
 UWidgetBase* UUIWidgetStack::GetTopWidget() const
 {
-    return WidgetStack.IsEmpty() ? nullptr : WidgetStack.Last();
+    return WidgetStack.IsEmpty() ? nullptr : WidgetStack.Last().Widget.Get();
 }
 
 bool UUIWidgetStack::ContainsWidget(const UWidgetBase* Widget) const
 {
-    return Widget && WidgetStack.Contains(Widget);
+    return Widget && WidgetStack.ContainsByPredicate([Widget](const FUIWidgetStackEntry& Entry) { return Entry.Widget == Widget; });
+}
+
+UWidgetBase* UUIWidgetStack::GetMenuAuthorityWidget(FGameplayTag& OutTag) const
+{
+    const FUIWidgetStackEntry* Authority = WidgetStack.FindByPredicate(
+        [](const FUIWidgetStackEntry& Entry) { return Entry.MenuAuthorityTag.IsValid(); });
+    OutTag = Authority ? Authority->MenuAuthorityTag : FGameplayTag();
+    return Authority ? Authority->Widget.Get() : nullptr;
 }
 
 void UUIWidgetStack::RestoreHiddenPreviousWidget(UWidgetBase* HiddenPreviousWidget)
 {
-    if (HiddenPreviousWidget && WidgetStack.Contains(HiddenPreviousWidget))
+    const auto IsStillCovered = [HiddenPreviousWidget](const FUIWidgetStackEntry& Entry)
+    {
+        return Entry.HiddenPreviousWidget == HiddenPreviousWidget;
+    };
+    if (ContainsWidget(HiddenPreviousWidget) && !WidgetStack.ContainsByPredicate(IsStillCovered))
     {
         HiddenPreviousWidget->SetVisibility(ESlateVisibility::Visible);
         HiddenPreviousWidget->NotifyRestoredByStack();

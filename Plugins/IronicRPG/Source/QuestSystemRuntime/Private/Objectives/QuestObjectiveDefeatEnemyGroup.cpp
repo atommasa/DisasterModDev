@@ -18,6 +18,8 @@ bool UQuestObjectiveDefeatEnemyGroup::ValidateDefinition(FString& Diagnostic) co
 	if (BindingMode != EQuestEnemyGroupBindingMode::DirectReference)
 	{ Diagnostic = TEXT("Defeat Enemy Group has an unsupported binding mode."); return false; }
 	if (EnemyGroupReference.IsNull()) { Diagnostic = TEXT("Defeat Enemy Group requires an Enemy Group Reference."); return false; }
+	if ((SavedEncounter.ZoneId.IsValid() || !SavedEncounter.EncounterId.IsNone()) && !SavedEncounter.IsValid())
+	{ Diagnostic = TEXT("The optional Saved Encounter needs both a Zone Id and an Encounter Id."); return false; }
 	if (Completion != EEnemyGroupDefeatRequirement::AllMembers && Completion != EEnemyGroupDefeatRequirement::RequiredCount)
 	{ Diagnostic = TEXT("Defeat Enemy Group has an invalid completion mode."); return false; }
 	if (Completion == EEnemyGroupDefeatRequirement::RequiredCount && RequiredCount <= 0)
@@ -28,20 +30,36 @@ bool UQuestObjectiveDefeatEnemyGroup::ValidateDefinition(FString& Diagnostic) co
 void UQuestObjectiveDefeatEnemyGroup::OnActivated_Implementation()
 {
 	LastDiagnostic.Reset();
+	bPreviouslyCleared = false;
 	if (!ValidateDefinition(LastDiagnostic)) { FailObjective(); return; }
-	AEnemyGroup* Group = AEnemyGroup::ResolveReference(EnemyGroupReference, GetWorld());
-	if (!Group || Group->GetWorld() != GetWorld())
-	{ LastDiagnostic = TEXT("Enemy Group Reference must point to a loaded Enemy Group in the quest world."); FailObjective(); return; }
+	UWorld* World = GetWorld();
+	AEnemyGroup* Group = AEnemyGroup::ResolveReference(EnemyGroupReference, World);
+	if (!Group)
+	{
+		const auto* Provider = SavedEncounter.IsValid() ? IEnemyEncounterProvider::Find(World) : nullptr;
+		if (Provider && Provider->IsEnemyEncounterCleared(*World, SavedEncounter)) { bPreviouslyCleared = true; return; }
+		LastDiagnostic = TEXT("Enemy Group Reference must point to a loaded Enemy Group in the quest world.");
+		FailObjective();
+		return;
+	}
+	if (SavedEncounter.IsValid() && !(SavedEncounter == Group->GetEncounterKey()))
+	{
+		LastDiagnostic = TEXT("The Saved Encounter key must match the bound Enemy Group.");
+		FailObjective();
+		return;
+	}
 	ActiveGroup = Group;
 	Group->OnGroupChanged.AddUniqueDynamic(this, &UQuestObjectiveDefeatEnemyGroup::HandleGroupChanged);
 }
 
 EQuestObjectiveEvaluation UQuestObjectiveDefeatEnemyGroup::EvaluateObjective_Implementation()
 {
+	if (bPreviouslyCleared) { ReportProgress(1.f); return EQuestObjectiveEvaluation::Succeeded; }
 	AEnemyGroup* Group = ActiveGroup.Get();
 	if (!Group) { LastDiagnostic = TEXT("The bound Enemy Group is unavailable."); return EQuestObjectiveEvaluation::Failed; }
 	const FEnemyGroupProgress Facts = Group->GetGroupProgress();
 	if (Facts.bUnavailable) { LastDiagnostic = TEXT("The bound Enemy Group ended play."); return EQuestObjectiveEvaluation::Failed; }
+	if (Facts.bCleared) { ReportProgress(1.f); return EQuestObjectiveEvaluation::Succeeded; }
 	if (Completion == EEnemyGroupDefeatRequirement::RequiredCount && Facts.DefeatedCount >= RequiredCount)
 	{ return EQuestObjectiveEvaluation::Succeeded; }
 	if (Facts.bHasMissingMembers)
@@ -64,6 +82,7 @@ void UQuestObjectiveDefeatEnemyGroup::OnDeactivated_Implementation(EQuestObjecti
 {
 	if (auto* Group = ActiveGroup.Get()) { Group->OnGroupChanged.RemoveDynamic(this, &UQuestObjectiveDefeatEnemyGroup::HandleGroupChanged); }
 	ActiveGroup.Reset();
+	bPreviouslyCleared = false;
 }
 
 void UQuestObjectiveDefeatEnemyGroup::HandleGroupChanged(AEnemyGroup*) { RefreshObjective(); }

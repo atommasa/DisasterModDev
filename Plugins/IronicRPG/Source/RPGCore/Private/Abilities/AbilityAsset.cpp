@@ -5,6 +5,13 @@
 
 #include "Abilities/RPGGameplayAbility.h"
 
+#if WITH_EDITOR
+#include "AssetRegistry/AssetData.h"
+#include "Characters/CharacterAsset.h"
+#include "Engine/AssetManager.h"
+#include "Misc/DataValidation.h"
+#endif
+
 UAbilityAsset::UAbilityAsset(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
 {
@@ -20,7 +27,65 @@ UAbilityAsset::~UAbilityAsset()
 #endif // WITH_EDITOR
 }
 
+EAbilityEquipEligibility UAbilityAsset::EvaluateEquipEligibility(FRPGId CharacterId) const
+{
+	if (!bCanBeEquipped) { return EAbilityEquipEligibility::NotEquippable; }
+	if (AllowedCharacterIds.IsEmpty() || (CharacterId.IsValid() && AllowedCharacterIds.Contains(CharacterId)))
+	{
+		return EAbilityEquipEligibility::Allowed;
+	}
+	return EAbilityEquipEligibility::CharacterNotAllowed;
+}
+
+EAbilitySlotResult UAbilityAsset::GetEquipSlotResult(FRPGId CharacterId) const
+{
+	const EAbilityEquipEligibility Eligibility = EvaluateEquipEligibility(CharacterId);
+	if (Eligibility == EAbilityEquipEligibility::Allowed) { return EAbilitySlotResult::Success; }
+	return Eligibility == EAbilityEquipEligibility::NotEquippable ? EAbilitySlotResult::NotEquippable : EAbilitySlotResult::CharacterNotAllowed;
+}
+
 #if WITH_EDITOR
+EDataValidationResult UAbilityAsset::IsDataValid(FDataValidationContext& Context) const
+{
+	EDataValidationResult Result = CombineDataValidationResults(Super::IsDataValid(Context), EDataValidationResult::Valid);
+
+	const FName CharacterType = UCharacterAsset::GetAssetTypeStatic();
+	TSet<FName> SeenIds;
+	for (int32 Index = 0; Index < AllowedCharacterIds.Num(); ++Index)
+	{
+		const FRPGId& CharacterId = AllowedCharacterIds[Index];
+		FText Error;
+		if (!CharacterId.IsValid())
+		{
+			Error = NSLOCTEXT("AbilityAsset", "EmptyAllowedCharacter", "Select a Character RPG ID.");
+		}
+		else if (SeenIds.Contains(CharacterId.Id))
+		{
+			Error = FText::Format(NSLOCTEXT("AbilityAsset", "DuplicateAllowedCharacter", "Character RPG ID {0} is listed more than once."),
+				FText::FromName(CharacterId.Id));
+		}
+		else
+		{
+			SeenIds.Add(CharacterId.Id);
+			const FPrimaryAssetId AssetId(CharacterType, CharacterId.Id);
+			FAssetData AssetData;
+			if (CharacterId.GetIdType() != CharacterType || !UAssetManager::Get().GetPrimaryAssetData(AssetId, AssetData)
+				|| AssetData.GetPrimaryAssetId() != AssetId || !AssetData.IsInstanceOf<UCharacterAsset>(EResolveClass::Yes))
+			{
+				Error = FText::Format(NSLOCTEXT("AbilityAsset", "UnknownAllowedCharacter", "RPG ID {0} does not identify a registered Character asset."),
+					FText::FromName(CharacterId.Id));
+			}
+		}
+		if (!Error.IsEmpty())
+		{
+			Context.AddError(FText::Format(NSLOCTEXT("AbilityAsset", "AllowedCharacterEntryError", "Allowed Characters[{0}]: {1}"),
+				FText::AsNumber(Index), Error));
+			Result = EDataValidationResult::Invalid;
+		}
+	}
+	return Result;
+}
+
 void UAbilityAsset::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
 {
 	Super::PostEditChangeProperty(PropertyChangedEvent);

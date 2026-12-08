@@ -9,6 +9,7 @@
 #include "CombatComponent.generated.h"
 
 class UAbilitySystemComponent;
+class UAnimInstance;
 class UCombatComponent;
 struct FCombatTokenState;
 
@@ -31,6 +32,7 @@ struct FAttributeEventContext;
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FOnCombatStateChanged, bool);
 DECLARE_MULTICAST_DELEGATE(FOnCombatAvailabilityChanged);
+DECLARE_MULTICAST_DELEGATE_TwoParams(FOnDeathPresentationReady, FGuid /*RequestId*/, bool /*bPresented*/);
 
 UCLASS( meta=(BlueprintSpawnableComponent) )
 class RPGCORE_API UCombatComponent : public UActorComponent
@@ -111,8 +113,21 @@ public: // Death handling
 
 public: // Death handling
 	FOnCombatAvailabilityChanged OnCombatAvailabilityChanged;
+	FOnDeathPresentationReady OnDeathPresentationReady;
+
+public:
+	FGuid GetDeathPresentationId() const { return DeathPresentationId; }
+	bool IsDeathPresentationPending() const { return DeathPresentationId.IsValid() && !bDeathPresentationReported; }
+	FGuid ClaimDeathPresentation(FGameplayTag EventTag);
+	void SetDeathPresentationMontage(FGuid RequestId, UAnimInstance& AnimInstance, int32 MontageInstanceId);
+	void NotifyDeathPresentationMontage(UAnimInstance* AnimInstance, int32 MontageInstanceId);
+	void FinishDeathPresentation(FGuid RequestId, bool bPresented);
 
 public: // Death handling
+	bool IsCharacterDown() const;
+	void HoldDeathPosition(FGuid RequestId);
+	void ReleaseDeathPositionIfAlive();
+
     UFUNCTION(BlueprintCallable, Category = "Death")
     void RequestDeath(const FAttributeEventContext& DeathEventContext);
 
@@ -121,6 +136,13 @@ public: // Death handling
 
     UFUNCTION(BlueprintPure, Category = "Death")
     bool IsCharacterDead() const;
+
+public:
+    // Set on a placed enemy when it can stream in independently of its Enemy Group.
+    UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Enemy Encounter")
+    FName PlacedEnemyEncounterId;
+
+public: // Death handling
 
 	UFUNCTION(BlueprintPure, Category = "Death")
     bool IsCharacterStateDying() const;
@@ -140,6 +162,12 @@ protected: // Death handling
 
 private: // Death handling
     bool bDeathRequested = false;
+	FGuid DeathPresentationId;
+	FGuid DeathMovementLock;
+	TWeakObjectPtr<UAnimInstance> DeathPresentationAnimInstance;
+	int32 DeathPresentationMontageId = INDEX_NONE;
+	bool bDeathPresentationClaimed = false;
+	bool bDeathPresentationReported = false;
 
 public: // Revive handling
 	UFUNCTION(BlueprintCallable, Category = "Revive")

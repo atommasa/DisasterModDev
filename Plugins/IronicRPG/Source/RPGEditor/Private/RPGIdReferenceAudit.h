@@ -75,6 +75,9 @@ namespace RPGIdReferencePrivate
 	/** Extracts all Blueprint RPG Id references and structured issues once, independently of any query target. */
 	FRPGIdBlueprintEvidence ExtractBlueprintEvidence(UBlueprint& Blueprint);
 
+	/** Extracts authored graph literals without depending on a compiled Blueprint class. */
+	FRPGIdBlueprintEvidence ExtractBlueprintGraphEvidence(const UBlueprint& Blueprint);
+
 	/** Projects canonical Blueprint evidence onto the existing target-specific audit result contract. */
 	void AppendBlueprintEvidence(const FRPGIdBlueprintEvidence& Evidence, const FRPGId& Target,
 		TArray<FRPGIdReferenceHit>& OutHits, TArray<FText>& OutCoverageGaps);

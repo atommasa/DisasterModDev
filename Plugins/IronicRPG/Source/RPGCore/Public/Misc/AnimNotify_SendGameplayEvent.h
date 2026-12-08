@@ -38,6 +38,10 @@ class RPGCORE_API UAnimNotify_SendGameplayEvent : public UAnimNotify
 
 protected:
 	virtual void Notify(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference) override;
+	virtual void BranchingPointNotify(FBranchingPointNotifyPayload& BranchingPointPayload) override;
+
+private:
+	void NotifyDeathPresentation(USkeletalMeshComponent* MeshComp, int32 MontageInstanceId) const;
 
 public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)

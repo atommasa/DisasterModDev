@@ -3,7 +3,7 @@
 #include "Targeting/CombatTargetingLibrary.h"
 #include "Targeting/AbilityTask_AimAtActionTarget.h"
 #include "Characters/BaseCharacter.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/CombatActorValidation.h"
 #include "Characters/CombatSignalSubsystem.h"
 #include "Controllers/RPGAIController.h"

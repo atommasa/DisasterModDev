@@ -4,7 +4,7 @@
 #include "CharacterSubsystem.h"
 #include "Tests/CharacterInitializationTestTypes.h"
 #include "CharacterSaveModule.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Attributes/CombatAttributeSet.h"
 #include "Engine/AssetManager.h"
 #include "Components/SkeletalMeshComponent.h"

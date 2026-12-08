@@ -4,11 +4,19 @@
 
 #include "Tests/UI/RPGWorldMapWidgetTestTypes.h"
 
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Engine/World.h"
 #include "Levels/MapMarkerTypeAsset.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include "Rendering/DrawElements.h"
 #include "UI/MapMarkerSelectionResolver.h"
 #include "UI/RPGMapInteractionContext.h"
 #include "Widgets/Contents/ButtonBase.h"
+#include "Widgets/SVirtualWindow.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FRPGMapInteractiveWidgetContextTest,
@@ -73,6 +81,56 @@ bool FRPGWorldMapWidgetZoomInputTest::RunTest(const FString& Parameters)
 
     Widget->ApplyViewZoomInput(-10.0f);
     TestEqual(TEXT("Zoom input respects the minimum"), Widget->GetViewZoomForTest(), 0.5f);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(
+    FRPGWorldMapWidgetFirstPaintZoomTest,
+    "IronicRPG.RPGGameplay.WorldMap.ViewInput.AppliesZoomAndCenterBeforeFirstPaint",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FRPGWorldMapWidgetFirstPaintZoomTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    URPGWorldMapWidgetTest* Widget = CreateWidget<URPGWorldMapWidgetTest>(World, URPGWorldMapWidgetTest::StaticClass());
+    UOverlay* Root = Widget->WidgetTree->ConstructWidget<UOverlay>();
+    Widget->WidgetTree->RootWidget = Root;
+    UCanvasPanel* Content = Widget->WidgetTree->ConstructWidget<UCanvasPanel>();
+    UOverlaySlot* Slot = Root->AddChildToOverlay(Content);
+    Slot->SetHorizontalAlignment(HAlign_Fill);
+    Slot->SetVerticalAlignment(VAlign_Fill);
+    Slot->SetPadding(FMargin(40.0f, 20.0f, 0.0f, 0.0f));
+    Widget->ConfigureCanvasesForTest(Content, nullptr, nullptr, nullptr);
+
+    const TSharedRef<SVirtualWindow> Window = SNew(SVirtualWindow).Size(FVector2D(640.0, 360.0));
+    Window->SetContent(Widget->TakeWidget());
+    constexpr float SavedZoom = 0.5f;
+    const FVector WorldCenter(10000.0, 20000.0, 0.0);
+    Widget->SetViewZoom(SavedZoom);
+    Widget->SetViewCenterWorldLocation(WorldCenter);
+
+    for (int32 Frame = 1; Frame <= 2; ++Frame)
+    {
+        Window->SlatePrepass(1.0f);
+        FSlateWindowElementList DrawElements(Window);
+        Window->PaintWindow(FPlatformTime::Seconds(), 1.0f / 60.0f, DrawElements, FWidgetStyle(), true);
+
+        const FGeometry& ContentGeometry = Content->GetPaintSpaceGeometry();
+        const FGeometry& PageGeometry = Widget->GetPaintSpaceGeometry();
+        TestEqual(FString::Printf(TEXT("Paint %d uses the nested canvas size"), Frame),
+            FVector2D(ContentGeometry.GetLocalSize()), FVector2D(600.0, 340.0));
+
+        const FVector2D CanvasStart = PageGeometry.AbsoluteToLocal(ContentGeometry.LocalToAbsolute(FVector2D::ZeroVector));
+        const FVector2D CanvasStep = PageGeometry.AbsoluteToLocal(ContentGeometry.LocalToAbsolute(FVector2D(100.0, 0.0)));
+        TestTrue(FString::Printf(TEXT("Paint %d uses the saved scale"), Frame),
+            (CanvasStep - CanvasStart).Equals(FVector2D(100.0 * SavedZoom, 0.0)));
+
+        const FVector2D CanvasCenter = Widget->WorldLocationToCanvasPosition(WorldCenter);
+        const FVector2D PaintedCenter = PageGeometry.AbsoluteToLocal(ContentGeometry.LocalToAbsolute(CanvasCenter));
+        TestTrue(FString::Printf(TEXT("Paint %d centers the map in the canvas bounds"), Frame),
+            PaintedCenter.Equals(FVector2D(340.0, 190.0)));
+    }
     return true;
 }
 

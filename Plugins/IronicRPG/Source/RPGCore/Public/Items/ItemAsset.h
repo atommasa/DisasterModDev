@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Assets/RPGPrimaryAsset.h"
 #include "GameplayTagContainer.h"
+#include "Items/EquipmentTypes.h"
 #include "Items/ItemFragment.h"
 #include "ItemAsset.generated.h"
 
@@ -24,6 +25,9 @@ class RPGCORE_API UItemAsset : public URPGPrimaryAsset
 public:
 	UFUNCTION(BlueprintPure, Category="Item", meta=(DeterminesOutputType="FragmentClass"))
 	UItemFragment* FindFragmentByClass(TSubclassOf<UItemFragment> FragmentClass) const;
+
+	UFUNCTION(BlueprintPure, Category="Equipment")
+	bool MatchesEquipmentSlot(const FEquipmentSlotDefinition& Slot) const;
 
 	bool ValidateDefinition(FString& Diagnostic) const;
 	bool IsInstanced() const { return StorageMode == EItemStorageMode::Instanced; }

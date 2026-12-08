@@ -3,7 +3,10 @@
 
 #include "CoreMinimal.h"
 #include "Assets/RPGPrimaryAsset.h"
+#include "Characters/EnemyEncounter.h"
 #include "Conditions/RPGConditionQuery.h"
+#include "Quests/QuestJournal.h"
+#include "Rewards/GameplayRewards.h"
 #include "Quest.generated.h"
 
 class UQuestGraph;
@@ -28,7 +31,23 @@ public:
 	virtual void SynchronizeAssetIdentity() override;
 #endif
 public:
+	// Unset categories are displayed under Other in the quest journal.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Quest", meta=(ShowOnlyInnerProperties))
+	FQuestCategoryTag QuestCategory;
+
 	// Empty prerequisites allow acceptance; configured expressions are checked before any quest events or goals start.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Conditions", meta=(ShowOnlyInnerProperties))
 	FRPGConditionQuery Prerequisites;
+
+	// Granted when a run reaches a successful End node.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Rewards", meta=(ShowOnlyInnerProperties))
+	FGameplayRewards CompletionRewards;
+
+	// Leave empty if an already defeated encounter may satisfy this Quest when accepted later.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Enemy Encounters")
+	TArray<FEnemyEncounterKey> BlockAcceptanceWhenCleared;
+
+	// Retire the chosen encounters on successful End, including any remaining enemies.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Enemy Encounters")
+	TArray<FEnemyEncounterKey> RetireEncountersOnSuccess;
 };

@@ -1,11 +1,14 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #include "RPGContentBrowserSort.h"
 
+#include "Algo/Sort.h"
 #include "AssetViewSortManager.h"
+#include "AssetViewTypes.h"
 #include "Containers/Ticker.h"
 #include "ContentBrowserDataSubsystem.h"
 #include "ContentBrowserMenuContexts.h"
 #include "ContentBrowserModule.h"
+#include "Experimental/ContentBrowserSearchOverride.h"
 #include "Framework/Application/SlateApplication.h"
 #include "IContentBrowserSingleton.h"
 #include "IContentBrowserDataModule.h"
@@ -20,6 +23,107 @@ namespace RPGContentBrowserSortPrivate
 {
 	const FName RPGIdColumn(TEXT("RPGId"));
 	const FName MenuOwner(TEXT("RPGContentBrowserSort"));
+
+	bool IsDataAssets(const SAssetView& View);
+
+	PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+	class FRPGIdSortOverride final : public UE::Editor::ContentBrowser::Extension::ICBSearchOverrideInstance
+	{
+	public:
+		explicit FRPGIdSortOverride(const TSharedRef<SAssetView>& InView) : View(InView) { ToggleOverride(); }
+
+		virtual TSharedRef<SWidget> GetOverrideModeToggleWidget() override { return SNullWidget::NullWidget; }
+		virtual void OnSearchTextChanged(const FText& NewText) override {}
+		virtual void OnSearchTextCommitted(const FText& NewText, ETextCommit::Type CommitType) override {}
+
+		virtual void OnItemsAvailable(TArrayView<const TSharedPtr<FAssetViewItem>> Items) override
+		{
+			// The native frontend filters have already run. Publish every result unchanged.
+			TArray<TSharedPtr<FAssetViewItem>> Results(Items.GetData(), Items.Num());
+			PublishResults(Results);
+		}
+
+		virtual bool IsSortOverridden() const override
+		{
+			const auto AssetView = View.Pin();
+			return AssetView && IsDataAssets(*AssetView) && GetMode(*AssetView).IsSet();
+		}
+
+		virtual void SortItemList(TArrayView<TSharedPtr<FAssetViewItem>> Items) override
+		{
+			const auto AssetView = View.Pin();
+			if (!AssetView || Items.Num() < 2) { return; }
+			const bool bDescending = GetMode(*AssetView) == EColumnSortMode::Descending;
+
+			struct FSortEntry
+			{
+				TSharedPtr<FAssetViewItem> Item;
+				FString Id;
+				FString Name;
+				FName Path;
+				bool bFolder;
+			};
+			TArray<FSortEntry> Entries;
+			Entries.Reserve(Items.Num());
+			for (const auto& Row : Items)
+			{
+				const FContentBrowserItem& Item = Row->GetItem();
+				const auto Tag = Item.GetItemAttribute(RPGIdColumn);
+				FString Id = Tag.IsValid() ? Tag.GetValue<FString>() : FString();
+				if (Id.Equals(TEXT("None"), ESearchCase::IgnoreCase)) { Id.Reset(); }
+				Entries.Add({ Row, MoveTemp(Id), Item.GetDisplayName().ToString(), Item.GetVirtualPath(), Item.IsFolder() });
+			}
+			Algo::Sort(Entries, [bDescending](const FSortEntry& A, const FSortEntry& B)
+			{
+				if (A.bFolder != B.bFolder) { return A.bFolder; }
+				if (!A.bFolder)
+				{
+					if (A.Id.IsEmpty() != B.Id.IsEmpty()) { return !A.Id.IsEmpty(); }
+					const int32 ById = A.Id.Compare(B.Id, ESearchCase::IgnoreCase);
+					if (ById != 0) { return bDescending ? ById > 0 : ById < 0; }
+				}
+				const int32 ByName = A.Name.Compare(B.Name, ESearchCase::IgnoreCase);
+				if (ByName != 0) { return ByName < 0; }
+				return A.Path.LexicalLess(B.Path);
+			});
+			for (int32 Index = 0; Index < Entries.Num(); ++Index) { Items[Index] = MoveTemp(Entries[Index].Item); }
+		}
+
+		TOptional<EColumnSortMode::Type> TakeModeBeforeRefresh()
+		{
+			const auto Previous = ModeBeforeRefresh;
+			ModeBeforeRefresh.Reset();
+			return Previous;
+		}
+
+	protected:
+		virtual void OnFilteringResetImplementation() override
+		{
+			const auto AssetView = View.Pin();
+			if (AssetView && IsDataAssets(*AssetView))
+			{
+				if (const auto Mode = GetMode(*AssetView); Mode.IsSet()) { ModeBeforeRefresh = Mode; }
+			}
+		}
+
+		virtual void OnAllKnownItemsAvailableImplementation() override {}
+
+	private:
+		static TOptional<EColumnSortMode::Type> GetMode(SAssetView& AssetView)
+		{
+			const auto Sort = AssetView.GetSortManager().Pin();
+			if (Sort && Sort->GetSortColumnId(EColumnSortPriority::Primary) == RPGIdColumn)
+			{
+				return Sort->GetSortMode(EColumnSortPriority::Primary);
+			}
+			return {};
+		}
+
+	private:
+		TWeakPtr<SAssetView> View;
+		TOptional<EColumnSortMode::Type> ModeBeforeRefresh;
+	};
+	PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
 
 	struct FSortSnapshot
 	{
@@ -58,11 +162,9 @@ namespace RPGContentBrowserSortPrivate
 		TWeakPtr<SAssetView> View;
 		TArray<FName> Paths;
 		FSortSnapshot OutsideSort;
-		EAssetViewType::Type OutsideView = EAssetViewType::Tile;
-		bool bInDataAssets = false;
-		bool bApplyPending = false;
-		EColumnSortMode::Type PendingMode = EColumnSortMode::Ascending;
-		TOptional<EAssetViewType::Type> SavedOutsideView;
+		TSharedPtr<FRPGIdSortOverride> SortOverride;
+		TOptional<EColumnSortMode::Type> PendingMode;
+		TOptional<EAssetViewType::Type> SavedView;
 	};
 
 	TArray<FViewState> Views;
@@ -105,14 +207,48 @@ namespace RPGContentBrowserSortPrivate
 		View.SetSortParameters(EColumnSortPriority::Primary, RPGIdColumn, Mode);
 	}
 
-	void SaveOutsideView(FViewState& State, const SAssetView& View)
+	void SaveView(FViewState& State, const SAssetView& View)
 	{
 		const auto Browser = State.Browser.Pin();
 		const auto* Module = FModuleManager::GetModulePtr<FContentBrowserModule>(TEXT("ContentBrowser"));
 		if (!Browser || !Module) { return; }
 		// SetCurrentViewType writes AssetView config, but browser startup still reads the legacy per-project ini.
 		Module->Get().SaveContentBrowserSettings(Browser);
-		State.SavedOutsideView = GetViewType(View);
+		State.SavedView = GetViewType(View);
+	}
+
+	bool CanAttachSortOverride()
+	{
+		const auto* Module = FModuleManager::GetModulePtr<FContentBrowserModule>(TEXT("ContentBrowser"));
+		PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+		return Module && !Module->GetActiveAssetSearchOverride();
+		PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+	}
+
+	void QueueRPGIdSort(FViewState& State, const TSharedRef<SAssetView>& View, EColumnSortMode::Type Mode)
+	{
+		if (!State.SortOverride)
+		{
+			State.OutsideSort.Capture(*View->GetSortManager().Pin());
+			State.SortOverride = MakeShared<FRPGIdSortOverride>(View);
+			PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+			View->SetAssetSearchOverride(State.SortOverride);
+			PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+		}
+		State.Paths = View->GetContentSources().GetVirtualPaths();
+		State.PendingMode = Mode;
+	}
+
+	void DetachSortOverride(FViewState& State, SAssetView& View)
+	{
+		if (!State.SortOverride) { return; }
+		PRAGMA_DISABLE_EXPERIMENTAL_WARNINGS
+		View.SetAssetSearchOverride(nullptr);
+		PRAGMA_ENABLE_EXPERIMENTAL_WARNINGS
+		State.SortOverride.Reset();
+		State.PendingMode.Reset();
+		State.Paths.Reset();
+		State.OutsideSort.Restore(View);
 	}
 
 	void Discover(const TSharedRef<SWidget>& Widget, TSharedPtr<SWidget> Browser = nullptr)
@@ -147,13 +283,8 @@ namespace RPGContentBrowserSortPrivate
 		{
 			if (const auto View = State.View.Pin())
 			{
-				if (State.bInDataAssets)
-				{
-					View->SetCurrentViewType(State.OutsideView);
-					State.OutsideSort.Restore(*View);
-					State.bInDataAssets = false;
-				}
-				SaveOutsideView(State, *View);
+				DetachSortOverride(State, *View);
+				SaveView(State, *View);
 			}
 		}
 	}
@@ -172,41 +303,41 @@ namespace RPGContentBrowserSortPrivate
 		for (FViewState& State : Views)
 		{
 			const auto View = State.View.Pin();
-			const bool bInDataAssets = IsDataAssets(*View);
 			const auto& Paths = View->GetContentSources().GetVirtualPaths();
-			if (bInDataAssets && (!State.bInDataAssets || State.Paths != Paths))
+			if (IsDataAssets(*View) && CanAttachSortOverride())
 			{
-				if (!State.bInDataAssets)
+				if (!State.SortOverride || State.Paths != Paths)
 				{
-					State.OutsideSort.Capture(*View->GetSortManager().Pin());
-					State.OutsideView = GetViewType(*View);
-					SaveOutsideView(State, *View);
+					QueueRPGIdSort(State, View.ToSharedRef(), EColumnSortMode::Ascending);
 				}
-				State.bApplyPending = true;
-				State.PendingMode = EColumnSortMode::Ascending;
-				// UE discovers registry tag types only in Column view. Tile/List silently skip unknown tag sorts.
-				View->SetCurrentViewType(EAssetViewType::Column);
+				if (!View->HasItemsPendingFilter())
+				{
+					const auto BeforeRefresh = State.SortOverride->TakeModeBeforeRefresh();
+					const auto Sort = View->GetSortManager().Pin();
+					if (!State.PendingMode.IsSet() && BeforeRefresh.IsSet())
+					{
+						const auto Column = Sort->GetSortColumnId(EColumnSortPriority::Primary);
+						const auto Mode = Sort->GetSortMode(EColumnSortPriority::Primary);
+						if (Column == RPGIdColumn)
+						{
+							// Switching to Columns can sort an empty list first and defer sorting its results for eight seconds.
+							State.PendingMode = Mode;
+						}
+						else if (Column == FAssetViewSortManager::NameColumnId && Mode == EColumnSortMode::Ascending)
+						{
+							// Columns can reset to Name if filtering temporarily hides the RPGId column.
+							State.PendingMode = BeforeRefresh;
+						}
+					}
+					if (State.PendingMode.IsSet())
+					{
+						SetRPGIdSort(*View, State.PendingMode.GetValue());
+						State.PendingMode.Reset();
+					}
+				}
 			}
-			else if (!bInDataAssets && State.bInDataAssets)
-			{
-				View->SetCurrentViewType(State.OutsideView);
-				State.OutsideSort.Restore(*View);
-				State.bApplyPending = false;
-				SaveOutsideView(State, *View);
-				SaveOutsideView(State, *View);
-			}
-			else if (State.bApplyPending && !View->HasItemsPendingFilter())
-			{
-				// Apply after the majority class and its columns settle, otherwise UE may reset the sort to Name.
-				SetRPGIdSort(*View, State.PendingMode);
-				State.bApplyPending = false;
-			}
-			State.bInDataAssets = bInDataAssets;
-			State.Paths = Paths;
-			if (!bInDataAssets && State.SavedOutsideView != GetViewType(*View))
-			{
-				SaveOutsideView(State, *View);
-			}
+			else { DetachSortOverride(State, *View); }
+			if (State.SavedView != GetViewType(*View)) { SaveView(State, *View); }
 		}
 		return true;
 	}
@@ -215,7 +346,7 @@ namespace RPGContentBrowserSortPrivate
 	{
 		const auto* Context = Menu->FindContext<UContentBrowserAssetViewContextMenuContext>();
 		const auto View = Context ? Context->AssetView.Pin() : nullptr;
-		if (!View || !Context->OwningContentBrowser.IsValid() || !IsDataAssets(*View)) { return; }
+		if (!View || !Context->OwningContentBrowser.IsValid() || !IsDataAssets(*View) || !CanAttachSortOverride()) { return; }
 		FToolMenuSection& Section = Menu->AddSection(TEXT("RPGIdSorting"), LOCTEXT("Section", "RPGId Sorting"));
 		for (const auto Mode : { EColumnSortMode::Ascending, EColumnSortMode::Descending })
 		{
@@ -223,16 +354,15 @@ namespace RPGContentBrowserSortPrivate
 			const TWeakPtr<SAssetView> WeakView = View;
 			Section.AddMenuEntry(bAscending ? TEXT("RPGIdAscending") : TEXT("RPGIdDescending"),
 				bAscending ? LOCTEXT("Ascending", "RPGId (Ascending)") : LOCTEXT("Descending", "RPGId (Descending)"),
-				LOCTEXT("Tooltip", "Sort by the asset's RPGId in Columns view. Applies only to DataAssets folders."), FSlateIcon(),
+				LOCTEXT("Tooltip", "Sort by RPGId in the current view. Applies only to DataAssets folders."), FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([WeakView, Mode]()
 				{
-					if (const auto StrongView = WeakView.Pin(); StrongView && IsDataAssets(*StrongView))
+					if (const auto StrongView = WeakView.Pin(); StrongView && IsDataAssets(*StrongView) && CanAttachSortOverride())
 					{
-						StrongView->SetCurrentViewType(EAssetViewType::Column);
+						Tick(0.0f);
 						if (FViewState* State = Views.FindByPredicate([&StrongView](const FViewState& Candidate) { return Candidate.View.Pin() == StrongView; }))
 						{
-							State->bApplyPending = true;
-							State->PendingMode = Mode;
+							QueueRPGIdSort(*State, StrongView.ToSharedRef(), Mode);
 						}
 					}
 				})), EUserInterfaceActionType::Button);

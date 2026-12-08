@@ -2,7 +2,7 @@
 #include "Equipment/EquipmentComponent.h"
 #include "Characters/BaseCharacter.h"
 #include "Characters/Attributes/RPGAttributeSet.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Assets/RPGAssetLibrary.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Engine/World.h"

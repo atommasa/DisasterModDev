@@ -21,7 +21,14 @@ public:
 	URPGCharacterMovementComponent();
 
 	virtual void RequestDirectMove(const FVector& MoveVelocity, bool bForceMaxSpeed) override;
+	virtual void RequestPathMove(const FVector& MoveInput) override;
 	virtual void StopActiveMovement() override;
+	virtual float GetMaxSpeed() const override;
+
+	bool TryBeginPartySwitchMovement(UObject* Source, FGuid RequestId, float MoveSpeed);
+	bool SetPartySwitchVelocity(const UObject* Source, FGuid RequestId, const FVector& MoveVelocity);
+	bool EndPartySwitchMovement(const UObject* Source, FGuid RequestId);
+	bool HasPartySwitchMovement() const { return PartySwitchMovementSource.IsValid(); }
 
 	// Records external mode requests while casting locks temporarily enforce MOVE_None.
 	virtual void SetMovementMode(EMovementMode NewMovementMode, uint8 NewCustomMode = 0) override;
@@ -57,6 +64,7 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	virtual void UpdateCharacterStateBeforeMovement(float DeltaSeconds) override;
+	virtual bool ShouldComputeAccelerationToReachRequestedVelocity(float RequestedSpeed) const override;
 
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 
@@ -136,9 +144,13 @@ private:
 	bool bHasMovementInput = false;
 	bool bHasDirectMovementInput = false;
 
+	TWeakObjectPtr<UObject> PartySwitchMovementSource;
+	FGuid PartySwitchMovementId;
+
 	TMap<FGuid, TWeakObjectPtr<UObject>> CastingMovementLocks;
 	EMovementMode MovementModeWithoutCasting = MOVE_None;
 	uint8 CustomMovementModeWithoutCasting = 0;
 	bool bEndingPlay = false;
+	float PartySwitchMoveSpeed = 0.0f;
 
 };

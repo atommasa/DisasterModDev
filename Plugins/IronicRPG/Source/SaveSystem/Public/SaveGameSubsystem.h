@@ -69,6 +69,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Save System")
 	virtual FString GetLastestSaveSlotName() const;
 
+	/** Most recent existing manual or automatic slot, in slot order when save times tie. */
+	FString FindLatestExistingSaveSlot() const;
+
 	// Retrieves metadata for all save slots.
 	// The order of the returned array corresponds to the slot indices.
 	// E.g., index 0 is slot 1, index 1 is slot 2, etc.
@@ -97,6 +100,10 @@ public:
 	TSet<ISaveable*> PendingSubsystems;
 
 	uint32 GetPendingProviderLoadRequest(ISaveable* Provider) const;
+	bool IsLoadingGame() const { return bReadingSlot || !PendingSubsystems.IsEmpty(); }
+	bool IsSaveOrLoadInProgress() const { return PendingWrites > 0 || IsLoadingGame(); }
+	uint32 GetLoadOperationId() const { return SlotReadRequestId; }
+	bool SaveGameToSlot(const FString& SlotName, bool bAsync);
 	bool IsCurrentLoadRequest(uint32 RequestId) const { return RequestId != 0 && RequestId == ActiveLoadRequestId; }
 	bool IsNewGameLoadRequest(uint32 RequestId) const;
 	bool HasCompletedLoadRequest(uint32 RequestId) const;
@@ -119,6 +126,8 @@ private:
 	uint32 ActiveLoadRequestId = 0;
 	uint32 CompletedLoadRequestId = 0;
 	uint32 SlotReadRequestId = 0;
+	int32 PendingWrites = 0;
+	bool bReadingSlot = false;
 	bool bNewGameLoadRequest = false;
 	TMap<ISaveable*, FDelegateHandle> LoadCompleteHandles;
     

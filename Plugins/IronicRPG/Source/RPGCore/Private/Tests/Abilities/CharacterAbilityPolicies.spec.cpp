@@ -6,7 +6,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Characters/BaseCharacter.h"
 #include "Characters/CharacterAsset.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Controllers/RPGPlayerController.h"
 #include "Engine/AssetManager.h"
 #include "Engine/Engine.h"

@@ -2,6 +2,7 @@
 #include "Assets/EquipmentAuthoring.h"
 #include "Characters/CharacterAsset.h"
 #include "Settings/EquipmentSettings.h"
+#include "Assets/RPGAssetLibrary.h"
 #include "Assets/RPGAssetManager.h"
 #include "Items/ItemFragment.h"
 #include "Items/ItemAsset.h"
@@ -18,7 +19,9 @@
 #include "PropertyEditorModule.h"
 #include "PropertyHandle.h"
 #include "ScopedTransaction.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/Text/STextBlock.h"
 
 namespace EquipmentAuthoring
@@ -76,9 +79,14 @@ namespace EquipmentAuthoring
 
 	bool SetDefaultItem(UCharacterAsset& Character, FGameplayTag Slot, FRPGId ItemId)
 	{
-		if (!GetDefault<UEquipmentSettings>()->IsSlotRegistered(Slot) ||
-			!Character.GetEquipmentSlots().ContainsByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; })) { return false; }
-		if (ItemId.IsValid() && ItemId.GetRebuiltIdType() != TEXT("Item")) { return false; }
+		const FEquipmentSlotDefinition* SlotDefinition = Character.FindEquipmentSlot(Slot);
+		if (!SlotDefinition || !GetDefault<UEquipmentSettings>()->IsSlotRegistered(Slot)) { return false; }
+		if (ItemId.IsValid())
+		{
+			if (ItemId.GetRebuiltIdType() != TEXT("Item")) { return false; }
+			const UItemAsset* Item = Cast<UItemAsset>(URPGAssetLibrary::LoadAssetByRPGId(ItemId));
+			if (!Item || Item->IsInstanced() || !Item->MatchesEquipmentSlot(*SlotDefinition)) { return false; }
+		}
 		FScopedTransaction Transaction(NSLOCTEXT("Equipment", "DefaultItem", "Change default equipment"));
 		Character.Modify();
 		Character.PreEditChange(DefaultsProperty());
@@ -119,7 +127,8 @@ namespace EquipmentAuthoring
 				const FGameplayTag Slot = Row.Slot;
 				const TWeakObjectPtr<UCharacterAsset> WeakCharacter = Character;
 				const TWeakPtr<IPropertyUtilities> WeakUtilities = Utilities;
-				const bool bEnabled = Character->GetEquipmentSlots().ContainsByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; });
+				const int32 Index = Character->GetEquipmentSlots().IndexOfByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; });
+				const bool bEnabled = Index != INDEX_NONE;
 				const bool bConfigured = bEnabled || Character->GetDefaultData().Equipment.Slots.Contains(Slot);
 				IDetailGroup& Group = Builder.AddGroup(Slot.GetTagName(), Row.Label);
 				Group.HeaderRow().NameContent()[SNew(STextBlock).Text(Row.Label).ToolTipText(FText::FromName(Slot.GetTagName()))]
@@ -137,10 +146,11 @@ namespace EquipmentAuthoring
 						TEXT("Register this slot in Equipment Settings, or disable it to remove the authored configuration.")))];
 				}
 				if (!bEnabled) { continue; }
-				const auto& Entries = Character->GetEquipmentSlots();
-				const int32 Index = Entries.IndexOfByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; });
 				const auto Element = Slots->AsArray()->GetElement(Index);
-				for (const FName Field : { FName("SocketName"), FName("VisualTransform") })
+				for (const FName Field : { GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, SocketName),
+					GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, VisualTransform),
+					GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, RequiredItemTags),
+					GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, TagMatchMode) })
 				{
 					Group.AddPropertyRow(Element->GetChildHandle(Field).ToSharedRef()).IsEnabled(Row.bRegistered);
 				}
@@ -158,7 +168,13 @@ namespace EquipmentAuthoring
 					})
 					.OnObjectChanged_Lambda([WeakCharacter, Slot](const FAssetData& Asset)
 					{
-						if (WeakCharacter.IsValid()) { SetDefaultItem(*WeakCharacter, Slot, FRPGId(Asset.GetPrimaryAssetId().PrimaryAssetName)); }
+						if (!WeakCharacter.IsValid()) { return; }
+						if (!SetDefaultItem(*WeakCharacter, Slot, FRPGId(Asset.GetPrimaryAssetId().PrimaryAssetName)))
+						{
+							FNotificationInfo Info(NSLOCTEXT("Equipment", "IncompatibleDefaultItem",
+								"Choose a counted item that supports this slot and matches its required tags."));
+							FSlateNotificationManager::Get().AddNotification(Info);
+						}
 					})];
 			}
 		}

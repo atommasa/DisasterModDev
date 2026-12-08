@@ -1,11 +1,14 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
 #include "Tests/Abilities/AbilityQueryTestTypes.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/BaseCharacter.h"
+#include "Characters/CharacterAsset.h"
+#include "Engine/AssetManager.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/DataValidation.h"
 #include "UObject/UnrealType.h"
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
@@ -180,6 +183,7 @@ bool FAbilityEligibility::RunTest(const FString& Parameters)
 	auto* EquippedProperty = FindFProperty<FMapProperty>(URPGAbilitySystemComponent::StaticClass(), TEXT("EquippedAbilities"));
 	auto& Equipped = *EquippedProperty->ContainerPtrToValuePtr<TMap<FGameplayTag, FRPGId>>(F.ASC);
 	EquipProperty->SetPropertyValue_InContainer(Asset, false);
+	TestEqual(TEXT("The asset reports that equipment is disabled"), Asset->EvaluateEquipEligibility(FRPGId()), EAbilityEquipEligibility::NotEquippable);
 	F.ASC->EquipAbilityById(Id, Input);
 	TestTrue(TEXT("Rejected equipment does not modify the slot map"), Equipped.IsEmpty());
 	TestTrue(TEXT("Not equippable may still be AI eligible"), F.ASC->CanUseAbilityByAI(Id));
@@ -208,6 +212,79 @@ bool FAbilityEligibility::RunTest(const FString& Parameters)
 	F.ASC->ClearAllAbilities();
 	TestFalse(TEXT("Removed specs cannot equip through stale learned records"), F.ASC->CanEquipAbilityById(Id));
 	TestFalse(TEXT("Removed specs cannot be AI eligible"), F.ASC->CanUseAbilityByAI(Id));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityEquipByCharacterTest, "IronicRPG.RPGCore.AbilityQueries.EquipByCharacter",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAbilityEquipByCharacterTest::RunTest(const FString& Parameters)
+{
+	AbilityQueryTests::FFixture F;
+	const FRPGId AbilityId(FName(TEXT("a980006")));
+	const FRPGId AllowedCharacterId(FName(TEXT("c9901")));
+	const FRPGId OtherCharacterId(FName(TEXT("c9902")));
+	const FGameplayTag Slot = FGameplayTag::RequestGameplayTag(TEXT("Input.Ability_1"));
+	F.Grant(AbilityId, UAbilityQueryActorAbility::StaticClass());
+	FAbilityData Data;
+	if (!TestTrue(TEXT("The learned spec is available"), F.ASC->FindAbilityDataById(AbilityId, Data))) { return false; }
+	auto* Asset = const_cast<UAbilityAsset*>(Data.AbilityAsset.Get());
+	const auto* AllowedProperty = FindFProperty<FArrayProperty>(UAbilityAsset::StaticClass(), TEXT("AllowedCharacterIds"));
+	const auto* CharacterIdProperty = FindFProperty<FStructProperty>(ABaseCharacter::StaticClass(), TEXT("CharacterId"));
+	if (!TestNotNull(TEXT("The authoring list is reflected"), AllowedProperty)
+		|| !TestNotNull(TEXT("The avatar identity is reflected"), CharacterIdProperty)) { return false; }
+	auto& AllowedCharacters = *AllowedProperty->ContainerPtrToValuePtr<TArray<FRPGId>>(Asset);
+	auto& AvatarId = *CharacterIdProperty->ContainerPtrToValuePtr<FRPGId>(F.Avatar);
+
+	TestEqual(TEXT("A legacy unrestricted definition allows any character"),
+		Asset->EvaluateEquipEligibility(OtherCharacterId), EAbilityEquipEligibility::Allowed);
+	AllowedCharacters = { AllowedCharacterId, FRPGId() };
+	TestEqual(TEXT("A restricted definition requires a valid character identity"),
+		Asset->EvaluateEquipEligibility(FRPGId()), EAbilityEquipEligibility::CharacterNotAllowed);
+	AvatarId = OtherCharacterId;
+	TestFalse(TEXT("The ASC rejects a learned skill for an unlisted avatar"), F.ASC->CanEquipAbilityById(AbilityId));
+	F.ASC->EquipAbilityById(AbilityId, Slot);
+	TestFalse(TEXT("A rejected equip leaves the slot empty"), F.ASC->GetEquippedAbilities().Contains(Slot));
+	TestTrue(TEXT("The equipment restriction is independent of AI eligibility"), F.ASC->CanUseAbilityByAI(AbilityId));
+	TestTrue(TEXT("The equipment restriction permits direct activation"), F.ASC->TryActivateAbilityById(AbilityId));
+	F.ASC->CancelAllAbilities();
+
+	AvatarId = AllowedCharacterId;
+	TestTrue(TEXT("The ASC uses the matching avatar instead of its non-character owner"), F.ASC->CanEquipAbilityById(AbilityId));
+	F.ASC->EquipAbilityById(AbilityId, Slot);
+	TestEqual(TEXT("Equipping for the listed avatar assigns the slot"), F.ASC->GetEquippedAbilities().FindRef(Slot).Id, AbilityId.Id);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAbilityEquipAuthoringTest, "IronicRPG.RPGCore.AbilityQueries.EquipAuthoring",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FAbilityEquipAuthoringTest::RunTest(const FString& Parameters)
+{
+	const FName CharacterType = UCharacterAsset::GetAssetTypeStatic();
+	TArray<FPrimaryAssetId> RegisteredCharacters;
+	UAssetManager::Get().GetPrimaryAssetIdList(CharacterType, RegisteredCharacters);
+	if (!TestFalse(TEXT("A registered Character definition exists"), RegisteredCharacters.IsEmpty())) { return false; }
+	const FRPGId CharacterId(RegisteredCharacters[0].PrimaryAssetName);
+	const FRPGId MissingId(FName(TEXT("c9999")));
+	if (!TestFalse(TEXT("The missing Character fixture is unregistered"), RegisteredCharacters.Contains(FPrimaryAssetId(CharacterType, MissingId.Id))))
+	{
+		return false;
+	}
+
+	auto* Asset = NewObject<UAbilityAsset>();
+	const auto* AllowedProperty = FindFProperty<FArrayProperty>(UAbilityAsset::StaticClass(), TEXT("AllowedCharacterIds"));
+	if (!TestNotNull(TEXT("The authoring list is reflected"), AllowedProperty)) { return false; }
+	TestEqual(TEXT("The list uses the Character RPG ID picker"), AllowedProperty->GetMetaData(ID_TYPE_TAG), CharacterType.ToString());
+	auto& AllowedCharacters = *AllowedProperty->ContainerPtrToValuePtr<TArray<FRPGId>>(Asset);
+	FDataValidationContext DefaultContext;
+	TestEqual(TEXT("An empty list validates"), Asset->IsDataValid(DefaultContext), EDataValidationResult::Valid);
+	AllowedCharacters = { CharacterId };
+	FDataValidationContext ValidContext;
+	TestEqual(TEXT("A registered Character RPG ID validates"), Asset->IsDataValid(ValidContext), EDataValidationResult::Valid);
+
+	AllowedCharacters = { CharacterId, CharacterId, FRPGId(), FRPGId(FName(TEXT("a2000"))), MissingId };
+	FDataValidationContext InvalidContext;
+	TestEqual(TEXT("Invalid entries make the definition invalid"), Asset->IsDataValid(InvalidContext), EDataValidationResult::Invalid);
+	TestEqual(TEXT("Reports duplicate, empty, wrong-type, and unresolved entries"), InvalidContext.GetNumErrors(), 4u);
 	return true;
 }
 
@@ -488,11 +565,22 @@ bool FInputTagNamespaceEquipment::RunTest(const FString&)
  F.ASC->EquipAbilityById(Id, First);
  TestTrue(TEXT("New input reaches the GAS spec"), Spec->GetDynamicSpecSourceTags().HasTagExact(First));
  F.ASC->EquipAbilityById(Id, Second);
- TestFalse(TEXT("Rebinding removes the previous neutral input tag"), Spec->GetDynamicSpecSourceTags().HasTagExact(First));
- TestTrue(TEXT("Rebinding retains the selected tag"), Spec->GetDynamicSpecSourceTags().HasTagExact(Second));
+ TestTrue(TEXT("Equipping a second slot retains the first input tag"), Spec->GetDynamicSpecSourceTags().HasTagExact(First));
+ TestTrue(TEXT("Both bound slots reach the same Spec"), Spec->GetDynamicSpecSourceTags().HasTagExact(Second));
+ const FRPGId ReplacementId(FName(TEXT("a985102")));
+ const auto ReplacementHandle = F.Grant(ReplacementId, UAbilityQueryActorAbility::StaticClass());
+ Spec = F.ASC->FindAbilitySpecFromHandle(Handle);
+ auto* Replacement = F.ASC->FindAbilitySpecFromHandle(ReplacementHandle);
+ F.ASC->EquipAbilityById(ReplacementId, Second);
+ TestFalse(TEXT("Replacing the slot clears the displaced Spec's matching tag"), Spec->GetDynamicSpecSourceTags().HasTagExact(Second));
+ TestTrue(TEXT("The replacement Spec receives the input tag"), Replacement->GetDynamicSpecSourceTags().HasTagExact(Second));
  F.ASC->UnequipAbilityByInputId(Second);
- TestFalse(TEXT("Unequip removes neutral input tags"), Spec->GetDynamicSpecSourceTags().HasTag(Input_Root));
+ TestFalse(TEXT("Unequip clears the replacement's matching tag"), Replacement->GetDynamicSpecSourceTags().HasTagExact(Second));
+ TestTrue(TEXT("Unequip preserves the other slot's tag"), Spec->GetDynamicSpecSourceTags().HasTagExact(First));
  TestTrue(TEXT("Input cleanup preserves unrelated ability tags"), Spec->GetDynamicSpecSourceTags().HasTagExact(AbilityTag));
+ F.ASC->EquipAbilityById(Id, Second);
+ F.ASC->UnlearnAbility(Id);
+ TestTrue(TEXT("Forgetting a skill clears all of its bindings"), F.ASC->GetEquippedAbilities().IsEmpty());
  const auto* Slots = FindFProperty<FMapProperty>(FCharacterSaveData::StaticStruct(), TEXT("EquippedAbilities"));
  TestEqual(TEXT("Saved and authored equipment selects the neutral tree"), Slots->GetMetaData(TEXT("Categories")), FString(TEXT("Input")));
  for (const FName FunctionName : { FName(TEXT("EquipAbilityById")), FName(TEXT("UnequipAbilityByInputId")) })

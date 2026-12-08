@@ -32,14 +32,14 @@ struct FRPGRuntimeNavigationEdge
     }
 };
 
-/** A runtime node which represents one interactive widget. */
+/** A runtime node which represents one navigation target. */
 USTRUCT()
 struct FRPGRuntimeNavigationNode
 {
     GENERATED_BODY()
 
     UPROPERTY(Transient)
-    TObjectPtr<UInteractiveWidget> Widget = nullptr;
+    TObjectPtr<UWidget> Widget = nullptr;
 
     UPROPERTY(Transient)
     FRPGRuntimeNavigationEdge Up;
@@ -143,7 +143,7 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "RPG|Navigation")
     TArray<FRPGNavigationLink> NavigationLinks;
 
-    /** Runtime graph, inspectable from Blueprint for debugging but never serialized. */
+    /** Runtime graph rebuilt from the current regions and links. */
     UPROPERTY(Transient)
     TMap<FName, FRPGRuntimeNavigationNode> NavigationNodes;
 
@@ -193,6 +193,10 @@ public:
     UFUNCTION(BlueprintPure, Category = "Navigation")
     UInteractiveWidget* GetFocusedNavigationWidget() const;
 
+    /** Focused target, including native UMG widgets collected by this menu. */
+    UFUNCTION(BlueprintPure, Category = "Navigation")
+    UWidget* GetFocusedNavigationTarget() const;
+
     UFUNCTION(BlueprintPure, Category = "Navigation")
     FName GetFocusedNavigationId() const { return CurrentFocusNavigationId; }
 
@@ -230,7 +234,7 @@ public:
 
 protected:
     /** Adds a node and returns its final unique id. */
-    FName AddNavigationNode(UInteractiveWidget* Widget);
+    FName AddNavigationNode(UWidget* Widget);
 
     void BuildLegacyGridNavigation();
     void BuildRegionNavigation(const FRPGRuntimeNavigationRegion& Region);
@@ -238,11 +242,11 @@ protected:
     void ApplyWidgetNavigationOverrides();
     void ApplyAuthoredNavigationLinks();
 
-    void BuildGridLinks(const TMap<FIntPoint, UInteractiveWidget*>& Buttons, int32 InMaxRow, int32 InMaxCol, bool bInAllowWrap, bool bRequireNewPressForWrap);
-    void BuildLinearLinks(const TArray<UInteractiveWidget*>& Widgets, bool bVertical, bool bInAllowWrap, bool bRequireNewPressForWrap);
+    void BuildGridLinks(const TMap<FIntPoint, UWidget*>& Buttons, int32 InMaxRow, int32 InMaxCol, bool bInAllowWrap, bool bRequireNewPressForWrap);
+    void BuildLinearLinks(const TArray<UWidget*>& Widgets, bool bVertical, bool bInAllowWrap, bool bRequireNewPressForWrap);
 
-    void CollectInteractiveWidgets(UPanelWidget* SourceContainer, TArray<UInteractiveWidget*>& OutWidgets) const;
-    void CollectInteractiveWidgetsRecursive(UWidget* Widget, TArray<UInteractiveWidget*>& OutWidgets) const;
+    void CollectNavigationTargets(UPanelWidget* SourceContainer, TArray<UWidget*>& OutWidgets) const;
+    void CollectNavigationTargetsRecursive(UWidget* Widget, TArray<UWidget*>& OutWidgets) const;
 
     UPanelWidget* ResolveStaticRegionContainer(const FWidgetChild& SourceWidget) const;
     void AddOrReplaceRuntimeNavigationRegion(
@@ -250,20 +254,21 @@ protected:
         const FRPGRuntimeNavigationRegion& Region
     );
 
-    FName GetNavigationIdForWidget(const UInteractiveWidget* Widget) const;
+    FName GetNavigationIdForWidget(const UWidget* Widget) const;
     FName MakeUniqueNavigationId(FName DesiredId) const;
     FRPGRuntimeNavigationEdge* GetEdge(FRPGRuntimeNavigationNode& Node, EUINavigation Direction);
     const FRPGRuntimeNavigationEdge* GetEdge(const FRPGRuntimeNavigationNode& Node, EUINavigation Direction) const;
     FRPGNavigationOverride GetOverrideForDirection(const FRPGNavigationOverrides& Overrides, EUINavigation Direction) const;
 
     bool SetNavigationEdge(FName SourceNavigationId, EUINavigation Direction, FName TargetNavigationId, bool bRequireNewPress, bool bDynamic = false);
-    bool IsWidgetNavigatable(const UInteractiveWidget* Widget) const;
+    virtual bool IsWidgetNavigatable(const UWidget* Widget) const;
+    virtual void OnNavigationFocusChanged(UWidget* Current, UWidget* Previous) {}
     void SetNavigationFocusInternal(FName NewNavigationId, bool bNotifyNavigation = true);
 
 private:
     friend class UInteractiveWidget;
 
-    FName FindNavigationIdForWidget(const UInteractiveWidget* Widget) const;
+    FName FindNavigationIdForWidget(const UWidget* Widget) const;
 
 protected:
     /** Fully resolved regions used for the current graph build. */
@@ -282,7 +287,7 @@ protected:
      * Only used when two runtime widgets happen to share the same object name.
      * Normal authored UMG widgets always keep their own Designer name as the graph id.
      */
-    TMap<const UInteractiveWidget*, FName> RuntimeNavigationIdAliases;
+    TMap<const UWidget*, FName> RuntimeNavigationIdAliases;
 
 protected: // Sound Effect
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sound")

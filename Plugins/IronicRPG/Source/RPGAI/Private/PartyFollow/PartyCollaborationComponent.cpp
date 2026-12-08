@@ -2,9 +2,12 @@
 
 #include "PartyFollow/PartyCollaborationComponent.h"
 #include "PartyFollow/PartyFollowFormation.h"
+#include "PartyFollow/PartyNavigation.h"
+#include "RPGAISubsystem.h"
 
 #include "DrawDebugHelpers.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/Character.h"
 #include "NavigationSystem.h"
 #include "AIController.h"
 #include "GameFramework/Pawn.h"
@@ -31,7 +34,7 @@ void UPartyCollaborationComponent::BeginPlay()
 	Super::BeginPlay();
 	InitializeCombatAwareness();
 
-	SetComponentTickEnabled(FollowRole == EPartyFollowRole::Leader);
+	RefreshPartyTick();
 }
 
 void UPartyCollaborationComponent::TickComponent(
@@ -41,7 +44,11 @@ void UPartyCollaborationComponent::TickComponent(
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	if (FollowRole == EPartyFollowRole::Leader)
+	if (ActiveCombatPartySwitch.IsValid())
+	{
+		TickCombatPartySwitch(DeltaTime);
+	}
+	else if (FollowRole == EPartyFollowRole::Leader && !IsCombatPartySwitchParticipant())
 	{
 		TickLeader(DeltaTime);
 	}
@@ -49,9 +56,18 @@ void UPartyCollaborationComponent::TickComponent(
 
 void UPartyCollaborationComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	bEndingPartyCollaboration = true;
+	FinishCombatPartySwitch(ECombatPartySwitchResult::Interrupted);
+	SetStateTreeFollowActive(false);
+	RefreshPlayerPassage();
 	ShutdownCombatAwareness();
 	ReleaseLeaderSideClaim();
 	Super::EndPlay(EndPlayReason);
+}
+
+void UPartyCollaborationComponent::RefreshPartyTick()
+{
+	SetComponentTickEnabled(!bEndingPartyCollaboration && (FollowRole == EPartyFollowRole::Leader || ActiveCombatPartySwitch.IsValid()));
 }
 
 void UPartyCollaborationComponent::SetAsLeader()
@@ -76,7 +92,8 @@ void UPartyCollaborationComponent::SetAsLeader()
 	bWaitForFormationActivation = false;
 
 	ResetTrajectory();
-	SetComponentTickEnabled(true);
+	RefreshPartyTick();
+	RefreshPlayerPassage();
 }
 
 bool UPartyCollaborationComponent::SetAsFollower(
@@ -110,8 +127,9 @@ bool UPartyCollaborationComponent::SetAsFollower(
 	LeftSideClaim.Reset();
 	RightSideClaim.Reset();
 
-	// Followers only answer target queries and do not need a component tick.
-	SetComponentTickEnabled(false);
+	RefreshPartyTick();
+	PlayerAvoidanceDirection = FVector::ZeroVector;
+	RefreshPlayerPassage();
 	return true;
 }
 
@@ -134,7 +152,8 @@ void UPartyCollaborationComponent::DisablePartyFollow()
 	bWaitForFormationActivation = false;
 	LeftSideClaim.Reset();
 	RightSideClaim.Reset();
-	SetComponentTickEnabled(false);
+	RefreshPartyTick();
+	RefreshPlayerPassage();
 }
 
 void UPartyCollaborationComponent::ResetTrajectory()
@@ -152,11 +171,31 @@ void UPartyCollaborationComponent::ResetTrajectory()
 	}
 }
 
+void UPartyCollaborationComponent::SetStateTreeFollowActive(bool bActive)
+{
+	if (bStateTreeFollowActive == bActive) { return; }
+	bStateTreeFollowActive = bActive;
+	if (!bActive) { PlayerAvoidanceDirection = FVector::ZeroVector; }
+}
+
+ACharacter* UPartyCollaborationComponent::RefreshPlayerPassage()
+{
+	UWorld* World = GetWorld();
+	URPGAISubsystem* AI = World ? World->GetSubsystem<URPGAISubsystem>() : nullptr;
+	const UPartyCollaborationComponent* Leader = LeaderComponent.Get();
+	ACharacter* Player = !bEndingPartyCollaboration && FollowRole == EPartyFollowRole::Follower && Leader && Leader->FollowRole == EPartyFollowRole::Leader
+		? Cast<ACharacter>(Leader->GetOwner()) : nullptr;
+	if (AI && AI->SetFollowPlayerPassage(*this, Player)) { return Player; }
+	PlayerAvoidanceDirection = FVector::ZeroVector;
+	return nullptr;
+}
+
 bool UPartyCollaborationComponent::GetFollowTarget(FPartyFollowTarget& OutTarget)
 {
 	OutTarget = FPartyFollowTarget();
+	const ACharacter* PassagePlayer = bStateTreeFollowActive ? RefreshPlayerPassage() : nullptr;
 
-	if (FollowRole != EPartyFollowRole::Follower)
+	if (FollowRole != EPartyFollowRole::Follower || IsCombatPartySwitchParticipant())
 	{
 		return false;
 	}
@@ -188,6 +227,16 @@ bool UPartyCollaborationComponent::GetFollowTarget(FPartyFollowTarget& OutTarget
 		Owner->GetActorLocation(),
 		LeaderOwner->GetActorLocation());
 
+	if (PassagePlayer)
+	{
+		if (TryBuildPlayerAvoidanceTarget(*PassagePlayer, OutTarget)) { return true; }
+		if (FollowState == EPartyFollowState::Avoiding)
+		{
+			SetFollowState(DistanceToLeader < FollowResumeDistance ? EPartyFollowState::Waiting : EPartyFollowState::Following);
+		}
+		PlayerAvoidanceDirection = FVector::ZeroVector;
+	}
+
 	if (bWaitForFormationActivation)
 	{
 		if (Leader->HasFormationActivated())
@@ -196,7 +245,7 @@ bool UPartyCollaborationComponent::GetFollowTarget(FPartyFollowTarget& OutTarget
 			SetFollowState(EPartyFollowState::Following);
 			bNeedsReacquireTarget = true;
 		}
-		else if (DistanceToLeader > AvoidanceEnterDistance &&
+		else if ((PassagePlayer || DistanceToLeader > AvoidanceEnterDistance) &&
 			DistanceToLeader <= FormationActivationHoldMaxDistance)
 		{
 			SetFollowState(EPartyFollowState::Waiting);
@@ -212,7 +261,7 @@ bool UPartyCollaborationComponent::GetFollowTarget(FPartyFollowTarget& OutTarget
 	}
 
 	const bool bLeaderIsStationary = Leader->IsLeaderStationary();
-	UpdateFollowerState(DistanceToLeader, bLeaderIsStationary);
+	UpdateFollowerState(DistanceToLeader, bLeaderIsStationary, !PassagePlayer);
 
 	if (FollowState == EPartyFollowState::Waiting)
 	{
@@ -681,73 +730,48 @@ bool UPartyCollaborationComponent::ProjectCandidateToNavigation(
 	const FVector& Candidate,
 	FVector& OutProjectedLocation) const
 {
-	if (!bProjectTargetsToNavigation)
+	return ProjectFollowPosition(Candidate, OutProjectedLocation, false);
+}
+
+bool UPartyCollaborationComponent::ProjectFollowPosition(const FVector& Candidate, FVector& OutProjectedLocation, bool bRequireDirectPath) const
+{
+	if (!bProjectTargetsToNavigation && !bRequireDirectPath)
 	{
 		OutProjectedLocation = Candidate;
 		return true;
 	}
 
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return false;
-	}
-
-	const UNavigationSystemV1* NavigationSystem =
-		FNavigationSystem::GetCurrent<UNavigationSystemV1>(World);
-
-	if (!NavigationSystem)
-	{
-		return false;
-	}
-
 	const APawn* Pawn = Cast<APawn>(GetOwner());
-	const AAIController* Controller = Pawn ? Cast<AAIController>(Pawn->GetController()) : nullptr;
-	const ANavigationData* NavData = Pawn
-		? NavigationSystem->GetNavDataForProps(Pawn->GetNavAgentPropertiesRef(), Pawn->GetNavAgentLocation())
-		: nullptr;
-	if (!Pawn || !NavData) { return false; }
-	const FSharedConstNavQueryFilter Filter = UNavigationQueryFilter::GetQueryFilter(*NavData, Controller ? static_cast<const UObject*>(Controller) : Pawn,
-		Controller ? Controller->GetDefaultNavigationFilterClass() : nullptr);
-	FNavLocation ProjectedLocation;
-	if (!NavigationSystem->ProjectPointToNavigation(Candidate, ProjectedLocation, NavigationProjectionExtent, NavData, Filter))
+	if (!Pawn) { return false; }
+	const UE::IronicRPG::Party::FNavigationQuery Navigation(*Pawn);
+	FVector Projected;
+	if (!Navigation.Project(Candidate, NavigationProjectionExtent, MaxNavigationProjectionAdjustment, Projected)
+		|| !Navigation.CanReach(Pawn->GetNavAgentLocation(), Projected, bRequireDirectPath))
 	{
 		return false;
 	}
-	if (FVector::Dist2D(Candidate, ProjectedLocation.Location) > MaxNavigationProjectionAdjustment ||
-		FMath::Abs(Candidate.Z - ProjectedLocation.Location.Z) > NavigationProjectionExtent.Z)
-	{
-		return false;
-	}
-	FPathFindingQuery Query(Pawn, *NavData, Pawn->GetNavAgentLocation(), ProjectedLocation.Location, Filter);
-	Query.SetAllowPartialPaths(false).SetNavAgentProperties(Pawn->GetNavAgentPropertiesRef());
-	if (!NavigationSystem->TestPathSync(Query, EPathFindingMode::Regular)) { return false; }
-
-	OutProjectedLocation = ProjectedLocation.Location;
+	OutProjectedLocation = Projected;
 	return true;
 }
 
-void UPartyCollaborationComponent::UpdateFollowerState(float DistanceToLeader, bool bLeaderIsStationary)
+void UPartyCollaborationComponent::UpdateFollowerState(float DistanceToLeader, bool bLeaderIsStationary, bool bUseDistanceAvoidance)
 {
+	if (bUseDistanceAvoidance && DistanceToLeader <= AvoidanceEnterDistance && FollowState != EPartyFollowState::Avoiding)
+	{
+		SetFollowState(EPartyFollowState::Avoiding);
+		return;
+	}
 	switch (FollowState)
 	{
 	case EPartyFollowState::Following:
-		if (DistanceToLeader <= AvoidanceEnterDistance)
-		{
-			SetFollowState(EPartyFollowState::Avoiding);
-		}
-		else if (DistanceToLeader <= WaitingEnterDistance)
+		if (DistanceToLeader <= WaitingEnterDistance)
 		{
 			SetFollowState(EPartyFollowState::Waiting);
 		}
 		break;
 
 	case EPartyFollowState::Settled:
-		if (DistanceToLeader <= AvoidanceEnterDistance)
-		{
-			SetFollowState(EPartyFollowState::Avoiding);
-		}
-		else if (DistanceToLeader <= WaitingEnterDistance)
+		if (DistanceToLeader <= WaitingEnterDistance)
 		{
 			SetFollowState(EPartyFollowState::Waiting);
 		}
@@ -758,11 +782,7 @@ void UPartyCollaborationComponent::UpdateFollowerState(float DistanceToLeader, b
 		break;
 
 	case EPartyFollowState::Waiting:
-		if (DistanceToLeader <= AvoidanceEnterDistance)
-		{
-			SetFollowState(EPartyFollowState::Avoiding);
-		}
-		else if (DistanceToLeader >= FollowResumeDistance)
+		if (DistanceToLeader >= FollowResumeDistance)
 		{
 			SetFollowState(EPartyFollowState::Following);
 		}

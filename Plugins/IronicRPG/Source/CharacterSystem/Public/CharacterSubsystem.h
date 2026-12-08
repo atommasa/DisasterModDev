@@ -12,6 +12,7 @@
 #include "Characters/CharacterAsset.h"
 #include "SaveGame/Saveable.h"
 #include "Characters/CharacterDataTypes.h"
+#include "CharacterAbilityLoadout.h"
 #include "CharacterSaveModule.h"
 #include "DataTypes/RPGId.h"
 #include "CharacterSubsystem.generated.h"
@@ -23,7 +24,10 @@ DECLARE_MULTICAST_DELEGATE(FOnPartyConstructed);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FOnCharacterRosterChanged);
 
 class URPGPrimaryAsset;
+class URPGAbilitySystemComponent;
 class UCharacterAsset;
+struct FCharacterStatSnapshot;
+struct FCharacterExperienceReward;
 
 UENUM(BlueprintType)
 enum class EPartyOperationResult : uint8
@@ -36,7 +40,8 @@ enum class EPartyOperationResult : uint8
 	AlreadyInParty UMETA(DisplayName = "Already In Party"),
 	NotInParty UMETA(DisplayName = "Not In Party"),
 	RequiredPartyMember UMETA(DisplayName = "Required Party Member"),
-	NoPlayablePartyMember UMETA(DisplayName = "No Playable Party Member")
+	NoPlayablePartyMember UMETA(DisplayName = "No Playable Party Member"),
+	PlayerActionBlocked UMETA(DisplayName = "Player Action Blocked")
 };
 
 // UI projection of roster eligibility and party requirements.
@@ -101,6 +106,26 @@ public:
 
 	// These narrow data operations never reinitialize a character.
 	bool SetCharacterEquipment(FRPGId CharacterId, const FEquipmentSaveData& Equipment);
+
+	// Applies persistent experience to configured characters, including roster members without a Pawn.
+	bool GrantExperienceRewards(TConstArrayView<FCharacterExperienceReward> Rewards, FString& Diagnostic);
+
+public:
+	// Reads the four player skill slots and the character's known skills, including roster members without a Pawn.
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Abilities", meta=(Latent, LatentInfo="LatentInfo", InternalUseParam="ReturnValue"))
+	FRPGVoidCoroutine ReadCharacterAbilityLoadout(UPARAM(meta=(IdType="Character")) FRPGId CharacterId,
+		FCharacterAbilityLoadout& Loadout, FLatentActionInfo LatentInfo);
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Abilities", meta=(Latent, LatentInfo="LatentInfo", InternalUseParam="ReturnValue"))
+	FRPGVoidCoroutine EquipCharacterAbility(UPARAM(meta=(IdType="Character")) FRPGId CharacterId,
+		UPARAM(meta=(Categories="Input")) FGameplayTag Slot, UPARAM(meta=(IdType="Ability")) FRPGId AbilityId,
+		EAbilitySlotResult& Result, FLatentActionInfo LatentInfo);
+
+	UFUNCTION(BlueprintCallable, Category="RPG|Character|Abilities")
+	EAbilitySlotResult UnequipCharacterAbility(UPARAM(meta=(IdType="Character")) FRPGId CharacterId, UPARAM(meta=(Categories="Input")) FGameplayTag Slot);
+
+	TRPGCoroutine<FCharacterAbilityLoadout> ReadCharacterAbilityLoadoutAsync(FRPGId CharacterId);
+	TRPGCoroutine<EAbilitySlotResult> EquipCharacterAbilityAsync(FRPGId CharacterId, FGameplayTag Slot, FRPGId AbilityId, TFunction<bool()> CanCommit = {});
 
 	// Modify the character data of multiple characters by applying a gameplay effect
 	// Only modifies the data in CharacterDataMap, does not affect the actual character instances
@@ -196,11 +221,19 @@ public:
 public:
 	virtual void PartyTravelStart();
 	virtual void PartyTravelEnd();
+	bool IsPartyUpdateInProgress() const { return bIsSpawningPartyMembers || bRestoringCharacterData; }
+	bool IsCommittedPartyInstance(const ABaseCharacter* Character) const;
 
 private:
 	void HandleCharacterReady(ABaseCharacter* Character);
 	void PruneInvalidCharacters() const;
 	void DespawnCharacterInstance(const FGuid& Guid);
+	bool IsCurrentManagedCharacter(const ABaseCharacter* Character) const;
+	URPGAbilitySystemComponent* FindPartyAbilitySystem(FRPGId CharacterId) const;
+	EAbilitySlotResult CheckAbilityLoadoutAccess(FRPGId CharacterId, bool bEditing) const;
+	TMap<FRPGId, FAbilityData> ReadStoredAbilities(const FCharacterSaveData& Data, const UCharacterAsset* Definition) const;
+	void RestoreSavedAbilitySlots(uint32 LoadSerial);
+	void CompleteCharacterDataLoad(uint32 LoadSerial);
 
 private:
 	FDelegateHandle CharacterReadyHandle;
@@ -217,6 +250,8 @@ private:
 
 	// Reject delayed preload callbacks from an older LoadGame request.
 	uint32 LoadRequestSerial = 0;
+	bool bRestoringCharacterData = false;
+	TMap<TWeakObjectPtr<const ABaseCharacter>, uint32> ManagedCharacterLoads;
 
 protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Character|Party")
@@ -253,8 +288,19 @@ public: // Party Functions
 	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
 	ECharacterRosterPresentation GetCharacterRosterPresentation(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
 
+	/** Lists unlocked characters, including those with no actor or attribute snapshot. */
+	UFUNCTION(BlueprintPure, Category="RPG|Character|Roster")
+	TArray<FRPGId> GetUnlockedCharacterIds() const;
+
+	FCharacterStatSnapshot ReadCharacterStats(FRPGId Id) const;
+
 	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster")
 	bool UnlockCharacter(UPARAM(meta=(IdType="Character")) FRPGId Id);
+
+#if WITH_EDITOR
+	const TMap<FRPGId, FCharacterRosterState>& GetCharacterRosterForTesting() const { return CharacterRoster; }
+	TRPGAsyncResult<> LockCharacterForTesting(FRPGId Id);
+#endif
 
 	UFUNCTION(BlueprintCallable, Category="RPG|Character|Roster")
 	bool EndCharacterTemporaryLeave(UPARAM(meta=(IdType="Character")) FRPGId Id);
@@ -345,7 +391,8 @@ public: // Party Functions
 	FRPGVoidCoroutine ConfirmPartyEdit(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
 		EPartyOperationResult& Result, FLatentActionInfo LatentInfo);
 
-	TRPGCoroutine<EPartyOperationResult> ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode);
+	TRPGCoroutine<EPartyOperationResult> ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
+		TFunction<bool()> CanCommit = {});
 
 	UFUNCTION(BlueprintPure, Category = "RPG|Character")
 	bool IsPartyMember(UPARAM(meta=(IdType="Character")) FRPGId Id) const;
@@ -368,18 +415,33 @@ public: // Party Functions
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
 	void SwitchToCharacter(ESwitchCharacterPolicy SwitchPolicy, float DurationOverridden = -1.0f, bool bCanSwitchToDead = false);
 
+	UFUNCTION(BlueprintPure, Category = "RPG|Character")
+	FRPGId GetPartySwitchTargetId(ESwitchCharacterPolicy SwitchPolicy, bool bCanSwitchToDead = false) const;
+
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
 	void SwitchPlayerCharacterByIndex(const int32 Index, const float DurationOverridden = -1.0f);
 
 	UFUNCTION(BlueprintCallable, Category = "RPG|Character")
 	void SwitchPlayerCharacterById(UPARAM(meta=(IdType="Character")) FRPGId Id, const float DurationOverridden = -1.0f);
 
+	// Used by a switch that has already prepared its presentation or placement.
+	bool TryCommitPartyPossession(ARPGPlayerController& Controller, FGuid TargetInstanceId, const FRotator& ControlRotation, const APawn* ExpectedPawn = nullptr);
+	bool CanPossessLivingPartyMember(const ARPGPlayerController& Controller, const ABaseCharacter* Member) const;
+	ABaseCharacter* FindNextLivingPartyMember(const ARPGPlayerController& Controller, const ABaseCharacter& Source) const;
+	float GetPartySwitchCameraDuration() const { return SwitchCharacterDuration; }
+	void CancelPartySwitchCamera(const ARPGPlayerController& Controller, const ABaseCharacter& Source);
+
 private:
 	TRPGCoroutine<TRPGAsyncResult<>> RebuildPartyAsync(TArray<FRPGId> NewParty, FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
 		TFunction<bool()> CanCommit, bool bTeleportExistingParty, FRPGId LeavingId, bool bConfirmingPartyEdit = false);
 	const TArray<FRPGId>& GetEditedPartyMembers() const;
 	EPartyOperationResult ValidateParty(const TArray<FRPGId>& Members, const FRPGId& LeavingId = FRPGId()) const;
-	void UpdatePossessedCharacter(ABaseCharacter* NewCharacter, const FVector& Position, const FRotator& Rotation);
+	int32 FindPartySwitchIndex(ESwitchCharacterPolicy SwitchPolicy, bool bCanSwitchToDead) const;
+
+private:
+	bool bCommittingPartyPossession = false;
+	TWeakObjectPtr<ABaseCharacter> PartySwitchCameraSource;
+	uint64 PartySwitchCameraId = 0;
 
 public:
 	UPROPERTY(BlueprintAssignable, Category="RPG|Character|Roster")

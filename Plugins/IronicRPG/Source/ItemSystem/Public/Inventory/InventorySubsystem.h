@@ -7,6 +7,7 @@
 #include "Items/ItemAsset.h"
 #include "Items/EquipmentTypes.h"
 #include "Items/LootTable.h"
+#include "Rewards/GameplayRewards.h"
 #include "SaveGame/Saveable.h"
 #include "InventorySubsystem.generated.h"
 
@@ -69,6 +70,7 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_FourParams(FInventoryCountChanged, FRPGId, It
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FInventoryItemUsed, FRPGId, ItemId, const FItemUseContext&, Context);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FInventoryInstanceChanged, const FItemInstanceData&, Instance, EInventoryChangeReason, Reason);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FInventoryRestored);
+DECLARE_DYNAMIC_MULTICAST_DELEGATE(FInventoryViewChanged);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FCharacterEquipmentChanged, FRPGId, CharacterId, FGameplayTag, Slot);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FEquipmentPrepared, const FInventoryResult&, Result);
 
@@ -76,11 +78,13 @@ class UCharacterSubsystem;
 class ABaseCharacter;
 
 UCLASS(BlueprintType, Blueprintable)
-class ITEMSYSTEM_API UInventorySubsystem : public URPGGameInstanceSubsystem, public ISaveable
+class ITEMSYSTEM_API UInventorySubsystem : public URPGGameInstanceSubsystem, public ISaveable, public IGameplayRewardReceiver
 {
 	GENERATED_BODY()
 
 public:
+	virtual bool GrantRewards(const FGameplayRewards& Rewards, FString& Diagnostic) override;
+
 	// Grant a resolved loot entry after the caller has selected its reward.
 	UFUNCTION(BlueprintCallable, Category="Inventory")
 	FInventoryResult GrantLoot(const FLootData& Loot, FItemInstanceData& GrantedInstance);
@@ -133,6 +137,9 @@ public:
 	UFUNCTION(BlueprintPure, Category="Equipment")
 	FEquipmentSaveData GetCharacterEquipment(UPARAM(meta=(IdType="Character")) FRPGId CharacterId) const;
 
+	UFUNCTION(BlueprintPure, Category="Equipment")
+	TMap<FRPGId, FEquipmentInventoryEntry> GetEquipmentInventorySnapshot() const;
+
 	UFUNCTION(BlueprintCallable, Category="Equipment")
 	void PrepareEquipment();
 
@@ -141,6 +148,13 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Inventory")
 	TMap<FRPGId, int32> GetInventorySnapshot() const { return ItemCounts; }
+
+	UFUNCTION(BlueprintPure, Category="Inventory")
+	TMap<FRPGId, int32> GetAvailableInventorySnapshot() const;
+
+	/** Uses the referenced item and exposes the operation result for UI. */
+	UFUNCTION(BlueprintCallable, Category="Inventory")
+	bool UseItemReference(FRPGId ItemId, FGuid InstanceId, const FItemUseContext& Context, FString& Diagnostic);
 
 	UFUNCTION(BlueprintPure, Category="Inventory")
 	bool IsReady() const;
@@ -167,6 +181,10 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category="Inventory")
 	FInventoryRestored OnInventoryRestored;
+
+	/** Invalidates owned, available, and instance snapshots for presentation readers. */
+	UPROPERTY(BlueprintAssignable, Category="Inventory")
+	FInventoryViewChanged OnInventoryViewChanged;
 
 	UPROPERTY(BlueprintAssignable, Category="Equipment")
 	FCharacterEquipmentChanged OnEquipmentChanged;

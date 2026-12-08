@@ -16,6 +16,8 @@
 #include "RPGContentBrowserSort.h"
 #include "SAssetView.h"
 #include "Widgets/Docking/SDockTab.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/SWindow.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -62,6 +64,7 @@ namespace RPGContentBrowserSortTests
 	{
 		auto Table = FindWidget(View.ToSharedRef(), TEXT("SAssetColumnView"));
 		if (!Table) { Table = FindWidget(View.ToSharedRef(), TEXT("SAssetListView")); }
+		if (!Table) { Table = FindWidget(View.ToSharedRef(), TEXT("SAssetTileView")); }
 		TArray<FString> Ids;
 		if (Table)
 		{
@@ -75,6 +78,19 @@ namespace RPGContentBrowserSortTests
 		return Ids;
 	}
 
+	bool IsViewType(const SAssetView& View, EAssetViewType::Type Type)
+	{
+		PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return View.IsCurrentViewType(Type);
+		PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+
+	TSharedPtr<SEditableTextBox> FindAssetSearch(const TSharedRef<SWidget>& Browser)
+	{
+		const auto Search = FindWidget(Browser, TEXT("SAssetSearchBox"));
+		return Search ? StaticCastSharedPtr<SEditableTextBox>(FindWidget(Search.ToSharedRef(), TEXT("SFilterSearchBoxImpl"))) : nullptr;
+	}
+
 	bool HasText(const TSharedRef<SWidget>& Widget, const FString& Text)
 	{
 		if (Widget->GetType() == TEXT("STextBlock") && StaticCastSharedRef<STextBlock>(Widget)->GetText().ToString() == Text) { return true; }
@@ -84,6 +100,17 @@ namespace RPGContentBrowserSortTests
 			if (HasText(Children->GetChildAt(Index), Text)) { return true; }
 		}
 		return false;
+	}
+
+	TSharedPtr<SButton> FindMenuButton(const TSharedRef<SWidget>& Widget, const FString& Label)
+	{
+		if (Widget->GetType() == TEXT("SMenuEntryButton") && HasText(Widget, Label)) { return StaticCastSharedRef<SButton>(Widget); }
+		FChildren* Children = Widget->GetAllChildren();
+		for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+		{
+			if (auto Button = FindMenuButton(Children->GetChildAt(Index), Label)) { return Button; }
+		}
+		return nullptr;
 	}
 
 	void CheckOrder(FAutomationTestBase& Test, const TSharedPtr<SAssetView>& View, bool bAscending)
@@ -235,6 +262,7 @@ bool FRPGContentBrowserScopedSortTest::RunTest(const FString& Parameters)
 	Enqueue([this, View, OtherView, PickerView]()
 	{
 		const auto Sort = View->GetSortManager().Pin();
+		TestTrue(TEXT("Entering DataAssets keeps the chosen Tile view"), IsViewType(*View, EAssetViewType::Tile));
 		TestEqual(TEXT("Entering DataAssets defaults the real browser to RPGId"), PrimaryColumn(View), FName(TEXT("RPGId")));
 		TestEqual(TEXT("RPGId defaults to ascending"), Sort->GetSortMode(EColumnSortPriority::Primary), EColumnSortMode::Ascending);
 		CheckOrder(*this, View, true);
@@ -244,16 +272,50 @@ bool FRPGContentBrowserScopedSortTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Other browser keeps its own sort"), PrimaryMode(OtherView), EColumnSortMode::Descending);
 		TestTrue(TEXT("Other browser keeps Tile view"), FindWidget(OtherView.ToSharedRef(), TEXT("SAssetTileView")).IsValid());
 		TestEqual(TEXT("A picker inside DataAssets is not changed"), PrimaryColumn(PickerView), FAssetViewSortManager::NameColumnId);
-		View->SetSortParameters(EColumnSortPriority::Primary, FName(TEXT("RPGId")), EColumnSortMode::Descending);
+		const auto Options = View->GetViewButtonContent();
+		const auto Descending = FindMenuButton(Options, TEXT("RPGId (Descending)"));
+		if (TestTrue(TEXT("The real view options contain the RPGId descending button"), Descending.IsValid()))
+		{
+			Descending->SimulateClick();
+		}
 	});
 	Enqueue([this, View]()
 	{
 		CheckOrder(*this, View, false);
+		TestTrue(TEXT("Choosing RPGId from the menu retains Tile"), IsViewType(*View, EAssetViewType::Tile));
 		TestEqual(TEXT("Manual sort direction is not overwritten in the same folder"), PrimaryMode(View), EColumnSortMode::Descending);
+		View->SetCurrentViewType(EAssetViewType::List);
+	});
+	Enqueue([this, View]()
+	{
+		TestTrue(TEXT("Changing the view within DataAssets keeps List"), IsViewType(*View, EAssetViewType::List));
+		CheckOrder(*this, View, false);
+		View->SetCurrentViewType(EAssetViewType::Column);
+	});
+	Enqueue([this, View, Browser]()
+	{
+		TestTrue(TEXT("Changing the view within DataAssets keeps Columns"), IsViewType(*View, EAssetViewType::Column));
+		CheckOrder(*this, View, false);
+		const auto Input = FindAssetSearch(Browser);
+		if (TestTrue(TEXT("The native asset search editor exists"), Input.IsValid()))
+		{
+			Input->SetText(FText::FromString(TEXT("NoRPGSortMatch685832")));
+		}
+	});
+	Enqueue([this, View, Browser]()
+	{
+		TestTrue(TEXT("Native text search filters the scoped assets"), GetIds(View).IsEmpty());
+		if (const auto Input = FindAssetSearch(Browser)) { Input->SetText(FText::GetEmpty()); }
+	});
+	Enqueue([this, View]()
+	{
+		CheckOrder(*this, View, false);
+		View->SetCurrentViewType(EAssetViewType::List);
 		SetPaths(View, { TEXT("/Game/DataAssets/Ability") });
 	});
 	Enqueue([this, View]()
 	{
+		TestTrue(TEXT("Changing DataAssets folders keeps the current view"), IsViewType(*View, EAssetViewType::List));
 		CheckOrder(*this, View, true);
 		SetPaths(View, { TEXT("/Game/DataAssets") });
 	});
@@ -279,7 +341,7 @@ bool FRPGContentBrowserScopedSortTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("Mixed paths restore the original sort"), Sort->GetSortColumnId(EColumnSortPriority::Primary), FAssetViewSortManager::PathColumnId);
 		TestEqual(TEXT("Original descending mode is restored"), Sort->GetSortMode(EColumnSortPriority::Primary), EColumnSortMode::Descending);
 		TestEqual(TEXT("Original secondary sort is restored"), Sort->GetSortColumnId(EColumnSortPriority::Secondary), FAssetViewSortManager::NameColumnId);
-		TestTrue(TEXT("Original Tile view is restored"), FindWidget(View.ToSharedRef(), TEXT("SAssetTileView")).IsValid());
+		TestTrue(TEXT("Leaving DataAssets retains the mode chosen within it"), IsViewType(*View, EAssetViewType::List));
 		SetPaths(View, { TEXT("/Game/DataAssetsBackup") });
 	});
 	Enqueue([this, View, OtherView]()
@@ -340,12 +402,14 @@ bool FRPGContentBrowserRestartTest::RunTest(const FString& Parameters)
 		{
 			SetPaths(Fixture->View, { TEXT("/Game/DataAssets/Character") });
 		}, TArray<TSharedPtr<SAssetView>>{ Fixture->View }));
-		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FAfterDelay>([this, Fixture]()
+		FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FAfterDelay>([this, Fixture, RequestedMode, Phase]()
 		{
 			TestEqual(TEXT("A DataAssets visit still applies RPGId ordering"), PrimaryColumn(Fixture->View), FName(TEXT("RPGId")));
+			TestTrue(TEXT("The DataAssets visit preserves the chosen view"), IsViewType(*Fixture->View, RequestedMode));
+			CheckOrder(*this, Fixture->View, true);
 			auto& Module = FModuleManager::LoadModuleChecked<FContentBrowserModule>(TEXT("ContentBrowser"));
 			Module.Get().SaveContentBrowserSettings(Fixture->Browser);
-			SetPaths(Fixture->View, { TEXT("/Game/Characters") });
+			if (Phase != TEXT("Write")) { SetPaths(Fixture->View, { TEXT("/Game/Characters") }); }
 		}, TArray<TSharedPtr<SAssetView>>{ Fixture->View }));
 	}
 	FAutomationTestFramework::Get().EnqueueLatentCommand(MakeShared<FAfterDelay>([this, Fixture, RequestedMode, Phase]()

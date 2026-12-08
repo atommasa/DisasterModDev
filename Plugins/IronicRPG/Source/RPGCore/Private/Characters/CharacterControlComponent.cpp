@@ -3,9 +3,10 @@
 
 #include "Characters/CharacterControlComponent.h"
 #include "Characters/BaseCharacter.h"
+#include "Characters/Components/CombatComponent.h"
 #include "Controllers/RPGPlayerController.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 
 #include "Components/InputComponent.h"
 #include "EnhancedInputComponent.h"
@@ -80,6 +81,46 @@ void UCharacterControlComponent::UpdateControlledCharacter()
 			CharacterMovement->TargetDirection = FVector::ZeroVector;
 		}
 	}
+}
+
+void UCharacterControlComponent::EnableAllInputs()
+{
+	if (!Controller || !EnumHasAnyFlags(Controller->GetControlMode(), AllowedControlMode)) { return; }
+	if (const auto* Pawn = Cast<ABaseCharacter>(Controller->GetPawn()); Pawn && Pawn->CombatComponent && Pawn->CombatComponent->IsCharacterDown()) { return; }
+	if (GameplayInputSuppressionSource.IsValid())
+	{
+		bRestoreGameplayInput = true;
+		return;
+	}
+
+	Super::EnableAllInputs();
+	Controller->RequestHeldMovementResume();
+}
+
+void UCharacterControlComponent::DisableAllInputs()
+{
+	if (GameplayInputSuppressionSource.IsValid()) { bRestoreGameplayInput = false; }
+	Super::DisableAllInputs();
+}
+
+bool UCharacterControlComponent::TrySuppressGameplayInput(UObject* Source, FGuid RequestId)
+{
+	if (!IsValid(Source) || !RequestId.IsValid() || GameplayInputSuppressionSource.IsValid()) { return false; }
+	GameplayInputSuppressionSource = Source;
+	GameplayInputSuppressionId = RequestId;
+	bRestoreGameplayInput = InputSubsystem && InputMappingContext && InputSubsystem->HasMappingContext(InputMappingContext);
+	Super::DisableAllInputs();
+	return true;
+}
+
+void UCharacterControlComponent::ReleaseGameplayInputSuppression(const UObject* Source, FGuid RequestId)
+{
+	if (GameplayInputSuppressionSource.Get(true) != Source || GameplayInputSuppressionId != RequestId) { return; }
+	const bool bRestore = bRestoreGameplayInput;
+	bRestoreGameplayInput = false;
+	GameplayInputSuppressionSource.Reset();
+	GameplayInputSuppressionId.Invalidate();
+	if (bRestore) { EnableAllInputs(); }
 }
 
 void UCharacterControlComponent::Look_Implementation(const FInputActionValue& Value)

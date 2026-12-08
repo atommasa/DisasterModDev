@@ -1,9 +1,11 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #include "Equipment/EquipmentAsyncAction.h"
+#include "Controllers/PlayerActionPolicy.h"
 #include "Equipment/EquipmentLoading.h"
+#include "GameFramework/PlayerController.h"
 
 UEquipmentAsyncAction* UEquipmentAsyncAction::RequestEquipItem(UInventorySubsystem* InInventory,
-	FRPGId InCharacterId, FGameplayTag InSlot, FRPGId InItemId)
+	FRPGId InCharacterId, FGameplayTag InSlot, FRPGId InItemId, APlayerController* RequestingPlayer)
 {
 	UEquipmentAsyncAction* Action = NewObject<UEquipmentAsyncAction>();
 	Action->Inventory = InInventory;
@@ -11,6 +13,7 @@ UEquipmentAsyncAction* UEquipmentAsyncAction::RequestEquipItem(UInventorySubsyst
 	Action->ItemId = InItemId;
 	Action->Slot = InSlot;
 	Action->Revision = InInventory ? InInventory->GetStateRevision() : 0;
+	if (RequestingPlayer) { Action->PlayerRequest.Emplace(RequestingPlayer); }
 	if (InInventory) { Action->RegisterWithGameInstance(InInventory->GetGameInstance()); }
 	return Action;
 }
@@ -19,6 +22,7 @@ void UEquipmentAsyncAction::Activate()
 {
 	if (bActivated || bFinished) { return; }
 	bActivated = true;
+	if (!CanEditEquipment()) { return; }
 	if (!Inventory || !Inventory->IsReady())
 	{
 		Finish(FInventoryResult::Make(EInventoryResult::Failed, TEXT("Inventory is not ready."))); return;
@@ -40,9 +44,19 @@ void UEquipmentAsyncAction::Activate()
 		{
 			Action->Finish(FInventoryResult::Make(EInventoryResult::Cancelled, TEXT("Inventory state was replaced."))); return;
 		}
+		if (!Action->CanEditEquipment()) { return; }
 		Action->bCommitting = true;
 		Action->Finish(Action->Inventory->EquipItem(Action->CharacterId, Action->Slot, Action->ItemId));
 	});
+}
+
+bool UEquipmentAsyncAction::CanEditEquipment()
+{
+	if (!PlayerRequest.IsSet()) { return true; }
+	const FPlayerActionAvailability Availability = UPlayerActionLibrary::GetPlayerActionAvailability(PlayerRequest->Get(), RPGPlayerActions::EditEquipment);
+	if (Availability.bAllowed) { return true; }
+	Finish(FInventoryResult::Make(EInventoryResult::Cancelled, Availability.Reason.ToString()));
+	return false;
 }
 
 void UEquipmentAsyncAction::Cancel()

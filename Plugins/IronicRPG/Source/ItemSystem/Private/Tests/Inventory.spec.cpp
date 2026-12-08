@@ -106,7 +106,9 @@ bool FInventoryUseTest::RunTest(const FString&)
 	F.Item->Fragments.Add(Use);
 	const FItemUseContext Context = F.MakeContext();
 	TestTrue(TEXT("Acquire"), F.Inventory->AddItem(F.Id, 3).IsSuccess());
-	TestTrue(TEXT("Use succeeds"), F.Inventory->UseItem(F.Id, Context).IsSuccess());
+	TestEqual(TEXT("Available snapshot contains three copies"), F.Inventory->GetAvailableInventorySnapshot().FindRef(F.Id), 3);
+	FString Diagnostic;
+	TestTrue(TEXT("Use counted reference succeeds"), F.Inventory->UseItemReference(F.Id, {}, Context, Diagnostic));
 	TestEqual(TEXT("Consumes one"), F.Inventory->GetItemCount(F.Id), 2);
 	Context.Target->Tags.Add(TEXT("RejectItemUse"));
 	TestEqual(TEXT("Rejected effect"), F.Inventory->UseItem(F.Id, Context).Code, EInventoryResult::Failed);
@@ -196,8 +198,10 @@ bool FInventoryInstanceTest::RunTest(const FString&)
 	TestFalse(TEXT("Action failure preserves the matched key"), F.Inventory->UseItemInstance(West.InstanceId, Context).IsSuccess());
 	TestTrue(TEXT("Key still held"), F.Inventory->GetItemInstance(West.InstanceId, Restored));
 	Door->Tags.Reset();
-	const auto Used = F.Inventory->UseItemInstance(West.InstanceId, Context);
-	TestTrue(FString::Printf(TEXT("Use matching key (%s)"), *Used.Diagnostic), Used.IsSuccess());
+	FString Diagnostic;
+	TestFalse(TEXT("A GUID from a different definition cannot be used"),
+		F.Inventory->UseItemReference(FRPGId(FName(TEXT("i9777"))), West.InstanceId, Context, Diagnostic));
+	TestTrue(TEXT("Use matching key from its reference"), F.Inventory->UseItemReference(F.Id, West.InstanceId, Context, Diagnostic));
 	TestFalse(TEXT("Selected key consumed"), F.Inventory->GetItemInstance(West.InstanceId, Restored));
 	TestTrue(TEXT("Other key still held"), F.Inventory->GetItemInstance(East.InstanceId, Restored));
 	TestFalse(TEXT("Using a consumed GUID fails"), F.Inventory->UseItemInstance(West.InstanceId, Context).IsSuccess());

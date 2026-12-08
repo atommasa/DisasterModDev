@@ -2,6 +2,7 @@
 
 #include "Widgets/NavigationWidget.h"
 
+#include "Components/Button.h"
 #include "Components/PanelWidget.h"
 #include "Components/UniformGridSlot.h"
 #include "Blueprint/WidgetTree.h"
@@ -71,7 +72,7 @@ void UNavigationWidget::ClearDynamicNavigationRegions()
 void UNavigationWidget::RebuildNavigation()
 {
     const FName PreviousFocusNavigationId = CurrentFocusNavigationId;
-    const TWeakObjectPtr<UInteractiveWidget> PreviousFocusedWidget = GetFocusedNavigationWidget();
+    const TWeakObjectPtr<UWidget> PreviousFocusedWidget = GetFocusedNavigationTarget();
 
     ButtonCoordMap.Empty();
     NavigationNodes.Empty();
@@ -124,24 +125,39 @@ void UNavigationWidget::RebuildNavigation()
         CurrentFocusNavigationId = PreviousFocusNavigationId;
         if (const FRPGRuntimeNavigationNode* PreviousNode = NavigationNodes.Find(PreviousFocusNavigationId))
         {
-            if (const FIntPoint* Coord = ButtonCoordMap.FindKey(PreviousNode->Widget))
+            if (UInteractiveWidget* Interactive = Cast<UInteractiveWidget>(PreviousNode->Widget.Get()))
             {
-                CurrentFocusCoord = *Coord;
+                if (const FIntPoint* Coord = ButtonCoordMap.FindKey(Interactive))
+                {
+                    CurrentFocusCoord = *Coord;
+                }
             }
         }
     }
 
-    if (UInteractiveWidget* Previous = PreviousFocusedWidget.Get(); Previous && Previous != GetFocusedNavigationWidget())
+    UWidget* Previous = PreviousFocusedWidget.Get();
+    UWidget* Current = GetFocusedNavigationTarget();
+    if (Previous != Current)
     {
-        Previous->PlayUnhover();
-        if (UInteractiveWidget* Current = GetFocusedNavigationWidget())
+        if (UInteractiveWidget* Interactive = Cast<UInteractiveWidget>(Previous))
         {
-            Current->PlayHover();
+            Interactive->PlayUnhover();
+        }
+        if (GetFocusedNavigationTarget() == Current)
+        {
+            if (UInteractiveWidget* Interactive = Cast<UInteractiveWidget>(Current))
+            {
+                Interactive->PlayHover();
+            }
+            if (GetFocusedNavigationTarget() == Current)
+            {
+                OnNavigationFocusChanged(Current, Previous);
+            }
         }
     }
 }
 
-FName UNavigationWidget::AddNavigationNode(UInteractiveWidget* Widget)
+FName UNavigationWidget::AddNavigationNode(UWidget* Widget)
 {
     if (!IsWidgetNavigatable(Widget))
     {
@@ -168,13 +184,16 @@ FName UNavigationWidget::AddNavigationNode(UInteractiveWidget* Widget)
 
     FRPGRuntimeNavigationNode& Node = NavigationNodes.FindOrAdd(Id);
     Node.Widget = Widget;
-    Widget->NavigationOwner = this;
+    if (UInteractiveWidget* Interactive = Cast<UInteractiveWidget>(Widget))
+    {
+        Interactive->NavigationOwner = this;
+    }
     return Id;
 }
 
 void UNavigationWidget::BuildLegacyGridNavigation()
 {
-    TMap<FIntPoint, UInteractiveWidget*> Buttons;
+    TMap<FIntPoint, UWidget*> Buttons;
     for (const TPair<FIntPoint, TObjectPtr<UInteractiveWidget>>& Entry : ButtonCoordMap)
     {
         if (IsWidgetNavigatable(Entry.Value))
@@ -256,10 +275,10 @@ void UNavigationWidget::BuildRegionNavigation(const FRPGRuntimeNavigationRegion&
         return;
     }
 
-    TArray<UInteractiveWidget*> Widgets;
-    CollectInteractiveWidgets(Source, Widgets);
+    TArray<UWidget*> Widgets;
+    CollectNavigationTargets(Source, Widgets);
 
-    for (UInteractiveWidget* Widget : Widgets)
+    for (UWidget* Widget : Widgets)
     {
         AddNavigationNode(Widget);
     }
@@ -276,11 +295,11 @@ void UNavigationWidget::BuildRegionNavigation(const FRPGRuntimeNavigationRegion&
 
     case ERPGNavigationRegionLayout::Grid:
     {
-        TMap<FIntPoint, UInteractiveWidget*> GridButtons;
+        TMap<FIntPoint, UWidget*> GridButtons;
         int32 RegionMaxRow = 0;
         int32 RegionMaxCol = 0;
 
-        for (UInteractiveWidget* Widget : Widgets)
+        for (UWidget* Widget : Widgets)
         {
             if (const UUniformGridSlot* GridSlot = Cast<UUniformGridSlot>(Widget ? Widget->Slot : nullptr))
             {
@@ -302,7 +321,7 @@ void UNavigationWidget::BuildRegionNavigation(const FRPGRuntimeNavigationRegion&
 }
 
 void UNavigationWidget::BuildGridLinks(
-    const TMap<FIntPoint, UInteractiveWidget*>& Buttons,
+    const TMap<FIntPoint, UWidget*>& Buttons,
     int32 InMaxRow,
     int32 InMaxCol,
     bool bInAllowWrap,
@@ -321,7 +340,7 @@ void UNavigationWidget::BuildGridLinks(
         EUINavigation::Right
     };
 
-    for (const TPair<FIntPoint, UInteractiveWidget*>& Entry : Buttons)
+    for (const TPair<FIntPoint, UWidget*>& Entry : Buttons)
     {
         const FName SourceId = GetNavigationIdForWidget(Entry.Value);
         const FIntPoint Origin = Entry.Key;
@@ -362,7 +381,7 @@ void UNavigationWidget::BuildGridLinks(
                     Probe.Y = Probe.Y < 0 ? InMaxRow - 1 : 0;
                 }
 
-                if (UInteractiveWidget* const* TargetWidget = Buttons.Find(Probe))
+                if (UWidget* const* TargetWidget = Buttons.Find(Probe))
                 {
                     if (*TargetWidget && *TargetWidget != Entry.Value)
                     {
@@ -381,13 +400,13 @@ void UNavigationWidget::BuildGridLinks(
 }
 
 void UNavigationWidget::BuildLinearLinks(
-    const TArray<UInteractiveWidget*>& Widgets,
+    const TArray<UWidget*>& Widgets,
     bool bVertical,
     bool bInAllowWrap,
     bool bRequireNewPressForWrap)
 {
-    TArray<UInteractiveWidget*> ValidWidgets;
-    for (UInteractiveWidget* Widget : Widgets)
+    TArray<UWidget*> ValidWidgets;
+    for (UWidget* Widget : Widgets)
     {
         if (IsWidgetNavigatable(Widget))
         {
@@ -431,7 +450,7 @@ void UNavigationWidget::ApplyWidgetNavigationOverrides()
 {
     for (TPair<FName, FRPGRuntimeNavigationNode>& Entry : NavigationNodes)
     {
-        UInteractiveWidget* Widget = Entry.Value.Widget;
+        UInteractiveWidget* Widget = Cast<UInteractiveWidget>(Entry.Value.Widget.Get());
         if (!Widget)
         {
             continue;
@@ -493,10 +512,14 @@ void UNavigationWidget::ApplyAuthoredNavigationLinks()
 
         if (!NavigationNodes.Contains(SourceNavigationId))
         {
+            if (const UWidget* Source = GetWidgetFromName(SourceNavigationId); Source && !IsWidgetNavigatable(Source))
+            {
+                continue;
+            }
             UE_LOG(
                 LogTemp,
                 Warning,
-                TEXT("%s ignored Navigation Link because source widget '%s' is not a registered interactive navigation node."),
+                TEXT("%s ignored Navigation Link because source widget '%s' is not a registered navigation node."),
                 *GetName(),
                 *SourceNavigationId.ToString()
             );
@@ -505,10 +528,14 @@ void UNavigationWidget::ApplyAuthoredNavigationLinks()
 
         if (!NavigationNodes.Contains(TargetNavigationId))
         {
+            if (const UWidget* Target = GetWidgetFromName(TargetNavigationId); Target && !IsWidgetNavigatable(Target))
+            {
+                continue;
+            }
             UE_LOG(
                 LogTemp,
                 Warning,
-                TEXT("%s ignored Navigation Link because target widget '%s' is not a registered interactive navigation node."),
+                TEXT("%s ignored Navigation Link because target widget '%s' is not a registered navigation node."),
                 *GetName(),
                 *TargetNavigationId.ToString()
             );
@@ -582,7 +609,8 @@ void UNavigationWidget::SetNavigationFocus(FIntPoint Coord)
 
 bool UNavigationWidget::SetNavigationFocusById(FName NavigationId)
 {
-    if (!NavigationNodes.Contains(NavigationId))
+    const FRPGRuntimeNavigationNode* Node = NavigationNodes.Find(NavigationId);
+    if (!Node || !IsWidgetNavigatable(Node->Widget))
     {
         return false;
     }
@@ -600,28 +628,32 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
 
     const FName LastNavigationId = CurrentFocusNavigationId;
 
-    UInteractiveWidget* OldWidget = GetFocusedNavigationWidget();
+    UWidget* OldWidget = GetFocusedNavigationTarget();
 
     const FRPGRuntimeNavigationNode* NewNode = NavigationNodes.Find(NewNavigationId);
 
-    if (!NewNode || !NewNode->Widget)
+    if (!NewNode || !IsWidgetNavigatable(NewNode->Widget))
     {
         return;
     }
 
-    UInteractiveWidget* NewWidget = NewNode->Widget;
-
-    const FIntPoint* NewCoord = ButtonCoordMap.FindKey(NewWidget);
+    UWidget* NewWidget = NewNode->Widget;
+    UInteractiveWidget* OldInteractive = Cast<UInteractiveWidget>(OldWidget);
+    UInteractiveWidget* NewInteractive = Cast<UInteractiveWidget>(NewWidget);
+    const FIntPoint* NewCoord = NewInteractive ? ButtonCoordMap.FindKey(NewInteractive) : nullptr;
 
 #if WITH_EDITORONLY_DATA
     if (bHighlightFocusing)
     {
-        if (OldWidget)
+        if (OldInteractive)
         {
-            OldWidget->DebugHighlightHoveredWidget(false);
+            OldInteractive->DebugHighlightHoveredWidget(false);
         }
 
-        NewWidget->DebugHighlightHoveredWidget(true);
+        if (NewInteractive)
+        {
+            NewInteractive->DebugHighlightHoveredWidget(true);
+        }
     }
 #endif
 
@@ -632,21 +664,28 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
         CurrentFocusCoord = *NewCoord;
     }
 
-    if (OldWidget)
+    if (OldInteractive)
     {
-        OldWidget->PlayUnhover();
+        OldInteractive->PlayUnhover();
     }
-    if (GetFocusedNavigationWidget() != NewWidget)
+    if (GetFocusedNavigationTarget() != NewWidget)
     {
         return;
     }
-    NewWidget->PlayHover();
+    if (NewInteractive)
+    {
+        NewInteractive->PlayHover();
+    }
+    if (GetFocusedNavigationTarget() == NewWidget)
+    {
+        OnNavigationFocusChanged(NewWidget, OldWidget);
+    }
 
-    if (bNotifyNavigation && GetFocusedNavigationWidget() == NewWidget && IsTop())
+    if (bNotifyNavigation && GetFocusedNavigationTarget() == NewWidget && IsTop())
     {
         OnNavigate(
-            NewWidget,
-            OldWidget,
+            NewInteractive,
+            OldInteractive,
             NewNavigationId,
             LastNavigationId
         );
@@ -655,7 +694,7 @@ void UNavigationWidget::SetNavigationFocusInternal(FName NewNavigationId, bool b
 
 void UNavigationWidget::SetNavigationFocusByWidget(UWidget* Widget)
 {
-    SetNavigationFocusInternal(FindNavigationIdForWidget(Cast<UInteractiveWidget>(Widget)), false);
+    SetNavigationFocusInternal(FindNavigationIdForWidget(Widget), false);
 }
 
 void UNavigationWidget::ResetNavigationFocus()
@@ -673,9 +712,8 @@ void UNavigationWidget::ResetNavigationFocus()
 
     for (const TPair<FName, FRPGRuntimeNavigationNode>& Node : NavigationNodes)
     {
-        if (Node.Value.Widget)
+        if (SetNavigationFocusById(Node.Key))
         {
-            SetNavigationFocusById(Node.Key);
             return;
         }
     }
@@ -708,25 +746,29 @@ bool UNavigationWidget::Navigate(EUINavigation Direction)
     FName TargetId = Edge->TargetNavigationId;
     if (Edge->bDynamic)
     {
-        if (UInteractiveWidget* DynamicTarget = ResolveDynamicNavigationTarget(CurrentNode->Widget, Direction))
+        if (UInteractiveWidget* DynamicTarget = ResolveDynamicNavigationTarget(Cast<UInteractiveWidget>(CurrentNode->Widget.Get()), Direction))
         {
             TargetId = GetNavigationIdForWidget(DynamicTarget);
         }
     }
 
-    if (TargetId.IsNone() || !NavigationNodes.Contains(TargetId))
+    if (TargetId.IsNone() || !SetNavigationFocusById(TargetId))
     {
         return false;
     }
 
-    SetNavigationFocusInternal(TargetId);
     PlayUISoundEffect(NavigationSound);
     return true;
 }
 
 bool UNavigationWidget::Confirm_Implementation()
 {
-    if (UInteractiveWidget* FocusedWidget = GetFocusedNavigationWidget())
+    UWidget* Target = GetFocusedNavigationTarget();
+    if (!IsWidgetNavigatable(Target))
+    {
+        return false;
+    }
+    if (UInteractiveWidget* FocusedWidget = Cast<UInteractiveWidget>(Target))
     {
         FocusedWidget->PlayClick();
 
@@ -737,6 +779,11 @@ bool UNavigationWidget::Confirm_Implementation()
         }
 #endif
 
+        return true;
+    }
+    if (UButton* Button = Cast<UButton>(Target))
+    {
+        Button->OnClicked.Broadcast();
         return true;
     }
 
@@ -750,6 +797,11 @@ UInteractiveWidget* UNavigationWidget::ResolveDynamicNavigationTarget_Implementa
 
 UInteractiveWidget* UNavigationWidget::GetFocusedNavigationWidget() const
 {
+    return Cast<UInteractiveWidget>(GetFocusedNavigationTarget());
+}
+
+UWidget* UNavigationWidget::GetFocusedNavigationTarget() const
+{
     if (const FRPGRuntimeNavigationNode* Node = NavigationNodes.Find(CurrentFocusNavigationId))
     {
         return Node->Widget;
@@ -758,7 +810,7 @@ UInteractiveWidget* UNavigationWidget::GetFocusedNavigationWidget() const
     return nullptr;
 }
 
-void UNavigationWidget::CollectInteractiveWidgets(UPanelWidget* SourceContainer, TArray<UInteractiveWidget*>& OutWidgets) const
+void UNavigationWidget::CollectNavigationTargets(UPanelWidget* SourceContainer, TArray<UWidget*>& OutWidgets) const
 {
     if (!SourceContainer)
     {
@@ -767,23 +819,20 @@ void UNavigationWidget::CollectInteractiveWidgets(UPanelWidget* SourceContainer,
 
     for (UWidget* Child : SourceContainer->GetAllChildren())
     {
-        CollectInteractiveWidgetsRecursive(Child, OutWidgets);
+        CollectNavigationTargetsRecursive(Child, OutWidgets);
     }
 }
 
-void UNavigationWidget::CollectInteractiveWidgetsRecursive(UWidget* Widget, TArray<UInteractiveWidget*>& OutWidgets) const
+void UNavigationWidget::CollectNavigationTargetsRecursive(UWidget* Widget, TArray<UWidget*>& OutWidgets) const
 {
     if (!Widget)
     {
         return;
     }
 
-    if (UInteractiveWidget* InteractiveWidget = Cast<UInteractiveWidget>(Widget))
+    if (IsWidgetNavigatable(Widget))
     {
-        if (IsWidgetNavigatable(InteractiveWidget))
-        {
-            OutWidgets.AddUnique(InteractiveWidget);
-        }
+        OutWidgets.AddUnique(Widget);
         return;
     }
 
@@ -791,7 +840,7 @@ void UNavigationWidget::CollectInteractiveWidgetsRecursive(UWidget* Widget, TArr
     {
         for (UWidget* Child : Panel->GetAllChildren())
         {
-            CollectInteractiveWidgetsRecursive(Child, OutWidgets);
+            CollectNavigationTargetsRecursive(Child, OutWidgets);
         }
     }
 }
@@ -829,7 +878,7 @@ void UNavigationWidget::AddOrReplaceRuntimeNavigationRegion(
     }
 }
 
-FName UNavigationWidget::GetNavigationIdForWidget(const UInteractiveWidget* Widget) const
+FName UNavigationWidget::GetNavigationIdForWidget(const UWidget* Widget) const
 {
     if (!Widget)
     {
@@ -901,12 +950,13 @@ FRPGNavigationOverride UNavigationWidget::GetOverrideForDirection(const FRPGNavi
     }
 }
 
-bool UNavigationWidget::IsWidgetNavigatable(const UInteractiveWidget* Widget) const
+bool UNavigationWidget::IsWidgetNavigatable(const UWidget* Widget) const
 {
-    return Widget && Widget->GetVisibility() != ESlateVisibility::Collapsed && Widget->GetVisibility() != ESlateVisibility::Hidden;
+    return Widget && Widget->IsA<UInteractiveWidget>()
+        && UWidget::ConvertSerializedVisibilityToRuntime(Widget->GetVisibility()).IsVisible();
 }
 
-FName UNavigationWidget::FindNavigationIdForWidget(const UInteractiveWidget* Widget) const
+FName UNavigationWidget::FindNavigationIdForWidget(const UWidget* Widget) const
 {
     if (!Widget)
     {

@@ -11,7 +11,7 @@
 #include "Characters/CharacterAsset.h"
 #include "Characters/Attributes/CombatAttributeSet.h"
 #include "Characters/Attributes/LevelAttributeSet.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -38,6 +38,9 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestKeyWest, "Test.IronicRPG.Equipmen
 
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestHand, "Test.IronicRPG.Equipment.Hand");
 UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestBody, "Test.IronicRPG.Equipment.Body");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestEnchanted, "Test.IronicRPG.Equipment.Enchanted");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestOneHandedSword, "Test.IronicRPG.Equipment.Weapon.Sword.OneHanded");
+UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_EquipmentTestBow, "Test.IronicRPG.Equipment.Weapon.Bow");
 
 namespace EquipmentTests
 {
@@ -112,6 +115,12 @@ namespace EquipmentTests
 			Characters->CharacterDataMap.Add(First->GetId(), First->GetDefaultData());
 			Characters->CharacterDataMap.Add(Second->GetId(), Second->GetDefaultData());
 			Inventory->PrepareEquipment();
+		}
+
+		FEquipmentSlotDefinition& HandSlot(UCharacterAsset* Definition)
+		{
+			const auto* Property = FindFProperty<FArrayProperty>(UCharacterAsset::StaticClass(), TEXT("EquipmentSlots"));
+			return (*Property->ContainerPtrToValuePtr<TArray<FEquipmentSlotDefinition>>(Definition))[0];
 		}
 
 		void SetAttributeDefaults(float Health = 70.f)
@@ -193,6 +202,51 @@ namespace EquipmentTests
 		Modifier.ModifierMagnitude = FScalableFloat(Value);
 		return ASC->ApplyGameplayEffectSpecToSelf(FGameplayEffectSpec(Effect, ASC->MakeEffectContext(), 1.f));
 	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryRewardBundleTest, "IronicRPG.Inventory.Rewards.ItemsAndExperience",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FInventoryRewardBundleTest::RunTest(const FString&)
+{
+	EquipmentTests::FFixture F;
+	F.AddCharacters(false);
+	const FGameplayAttribute Attribute = ULevelAttributeSet::GetCurrentExpAttribute();
+	const FRPGId CharacterId = F.First->GetId();
+	F.Characters->CharacterDataMap.FindChecked(CharacterId).Attributes.Add(Attribute, 20.f);
+	F.Armor->StorageMode = EItemStorageMode::Instanced;
+	F.Armor->Fragments.Reset();
+
+	FGameplayRewards Rewards;
+	auto& SwordReward = Rewards.Items.AddDefaulted_GetRef();
+	SwordReward.ItemId = F.Sword->GetId();
+	SwordReward.Quantity = 3;
+	Rewards.Items.AddDefaulted_GetRef().ItemId = F.Armor->GetId();
+	auto& Experience = Rewards.CharacterExperience.AddDefaulted_GetRef();
+	Experience.CharacterId = CharacterId;
+	Experience.Experience = 1000;
+
+	FString Diagnostic;
+	TestTrue(TEXT("Counted loot, instanced loot and offline experience can be granted together"), F.Inventory->GrantRewards(Rewards, Diagnostic));
+	TestEqual(TEXT("Counted reward increases stock by the authored quantity"), F.Inventory->GetItemCount(F.Sword->GetId()), 3);
+	TestEqual(TEXT("Instanced reward creates an independent item"), F.Inventory->GetItemInstances().Num(), 1);
+	TestEqual(TEXT("The entire experience grant is retained"), F.Characters->CharacterDataMap.FindChecked(CharacterId).Attributes.FindRef(Attribute), 1020.f);
+	TestFalse(TEXT("First-spawn growth remains enabled for the reserve character"), F.Characters->CharacterDataMap.FindChecked(CharacterId).bIsSaveData);
+
+	Rewards.CharacterExperience.AddDefaulted_GetRef().CharacterId = FRPGId(FName(TEXT("c9675")));
+	TestFalse(TEXT("An unknown character rejects the reward bundle"), F.Inventory->GrantRewards(Rewards, Diagnostic));
+	TestEqual(TEXT("Rejected bundle restores counted stock"), F.Inventory->GetItemCount(F.Sword->GetId()), 3);
+	TestEqual(TEXT("Rejected bundle restores the instance inventory"), F.Inventory->GetItemInstances().Num(), 1);
+	TestEqual(TEXT("No character receives part of the failed grant"),
+		F.Characters->CharacterDataMap.FindChecked(CharacterId).Attributes.FindRef(Attribute), 1020.f);
+
+	FInstancedStruct CharacterModule;
+	F.Characters->SaveDataTo(CharacterModule);
+	TestEqual(TEXT("The reserve reward is included in the regular save provider"),
+		CharacterModule.Get<FCharacterSaveModule>().CharacterData.FindChecked(CharacterId).Attributes.FindRef(Attribute), 1020.f);
+	UEquipmentComponent* UnusedComponent = nullptr;
+	const auto* Spawned = F.Spawn(true, false, UnusedComponent);
+	TestEqual(TEXT("The rewarded experience reaches the first spawned ASC"), Spawned->AbilitySystemComponent->GetNumericAttributeBase(Attribute), 1020.f);
+	return true;
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FItemInstanceConditionTest, "IronicRPG.Inventory.Instances.SharedCondition",
@@ -608,6 +662,132 @@ bool FEquipmentAttributeValidationTest::RunTest(const FString&)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentSlotTagRulesTest, "IronicRPG.Equipment.Compatibility.TagRules",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEquipmentSlotTagRulesTest::RunTest(const FString&)
+{
+	TStrongObjectPtr<UItemAsset> Item(NewObject<UItemAsset>());
+	FEquipmentSlotDefinition Slot;
+	Slot.Slot = TAG_EquipmentTestHand;
+	TestEqual(TEXT("New slots default to All"), Slot.TagMatchMode, EEquipmentTagMatchMode::All);
+	TestFalse(TEXT("An item without the equippable fragment cannot match"), Item->MatchesEquipmentSlot(Slot));
+	auto* Equippable = NewObject<UItemFragment_Equippable>(Item.Get());
+	Equippable->AllowedSlots.AddTag(TAG_EquipmentTestHand);
+	Item->Fragments.Add(Equippable);
+	TestTrue(TEXT("Legacy item and slot match with no tags"), Item->MatchesEquipmentSlot(Slot));
+	Slot.TagMatchMode = EEquipmentTagMatchMode::Any;
+	TestTrue(TEXT("Empty Any requirements also allow legacy equipment"), Item->MatchesEquipmentSlot(Slot));
+
+	const FGameplayTag OneHanded = TAG_EquipmentTestOneHandedSword;
+	const FGameplayTag Sword = OneHanded.RequestDirectParent();
+	Slot.RequiredItemTags.AddTag(Sword);
+	Slot.RequiredItemTags.AddTag(TAG_EquipmentTestEnchanted);
+	TestFalse(TEXT("Untagged items fail a nonempty requirement"), Item->MatchesEquipmentSlot(Slot));
+	Equippable->EquipmentTags.AddTag(OneHanded);
+	TestTrue(TEXT("Any matches a single parent requirement through the item's child tag"), Item->MatchesEquipmentSlot(Slot));
+	Slot.TagMatchMode = EEquipmentTagMatchMode::All;
+	TestFalse(TEXT("All rejects when one requirement is absent"), Item->MatchesEquipmentSlot(Slot));
+	Equippable->EquipmentTags.AddTag(TAG_EquipmentTestEnchanted);
+	Equippable->EquipmentTags.AddTag(TAG_EquipmentTestKeyWest);
+	TestTrue(TEXT("All accepts when every required tag matches with an extra item tag"), Item->MatchesEquipmentSlot(Slot));
+	Slot.Slot = FGameplayTag::RequestGameplayTag(TEXT("Test.IronicRPG.Equipment"));
+	TestFalse(TEXT("Slot identity still requires an exact match"), Item->MatchesEquipmentSlot(Slot));
+	Slot.Slot = TAG_EquipmentTestHand;
+	Slot.RequiredItemTags = FGameplayTagContainer(OneHanded);
+	Equippable->EquipmentTags = FGameplayTagContainer(Sword);
+	TestFalse(TEXT("A parent item tag cannot satisfy a narrower requirement"), Item->MatchesEquipmentSlot(Slot));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentTagCommitTest, "IronicRPG.Equipment.Compatibility.CharacterAndNPCCommit",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEquipmentTagCommitTest::RunTest(const FString&)
+{
+	EquipmentTests::FFixture F;
+	const FGameplayTag Slot = TAG_EquipmentTestHand;
+	const FGameplayTag OneHanded = TAG_EquipmentTestOneHandedSword;
+	const FGameplayTag Bow = TAG_EquipmentTestBow;
+	F.HandSlot(F.First).RequiredItemTags.AddTag(OneHanded);
+	F.HandSlot(F.Second).RequiredItemTags.AddTag(Bow);
+	CastChecked<UItemFragment_Equippable>(F.Sword->FindFragmentByClass(UItemFragment_Equippable::StaticClass()))->EquipmentTags.AddTag(OneHanded);
+	UItemAsset* BowItem = F.MakeAsset<UItemAsset>(TEXT("Bow"), TEXT("i9782"));
+	auto* BowFragment = NewObject<UItemFragment_Equippable>(BowItem);
+	BowFragment->AllowedSlots.AddTag(Slot);
+	BowFragment->EquipmentTags.AddTag(Bow);
+	BowItem->Fragments.Add(BowFragment);
+	F.AddCharacters(false);
+	const FRPGId SwordId = F.Sword->GetId();
+	const FRPGId BowId = BowItem->GetId();
+	TestTrue(TEXT("Grant two swords"), F.Inventory->AddItem(SwordId, 2).IsSuccess());
+	TestTrue(TEXT("Grant two bows"), F.Inventory->AddItem(BowId, 2).IsSuccess());
+	TestTrue(TEXT("Sword role can equip its sword"), F.Inventory->EquipItem(F.First->GetId(), Slot, SwordId).IsSuccess());
+	TestFalse(TEXT("Bow role cannot directly equip the available sword"), F.Inventory->EquipItem(F.Second->GetId(), Slot, SwordId).IsSuccess());
+
+	TStrongObjectPtr<UInventoryTestObserver> Observer(NewObject<UInventoryTestObserver>());
+	for (UCharacterAsset* Definition : { F.First, F.Second })
+	{
+		auto* Request = UEquipmentAsyncAction::RequestEquipItem(F.Inventory, Definition->GetId(), Slot, BowId);
+		Request->Completed.AddDynamic(Observer.Get(), &UInventoryTestObserver::Completed);
+		Request->Activate();
+		TestEqual(TEXT("Async commit uses the requested character's slot rules"), Observer->Result.IsSuccess(), Definition == F.Second);
+	}
+	TestEqual(TEXT("Each async request settles once"), Observer->Completions, 2);
+	TestEqual(TEXT("Failed replacement preserves the sword"), F.Inventory->GetCharacterEquipment(F.First->GetId()).Slots.FindRef(Slot), SwordId);
+	TestEqual(TEXT("Bow role commits its bow in the same slot"), F.Inventory->GetCharacterEquipment(F.Second->GetId()).Slots.FindRef(Slot), BowId);
+	TestEqual(TEXT("Only a compatible bow reserves a copy"), F.Inventory->GetAvailableItemCount(BowId), 1);
+
+	UEquipmentComponent* Component = nullptr;
+	AEquipmentTestCharacter* NPC = F.Spawn(false, true, Component);
+	TestTrue(TEXT("NPC can equip its matching sword"), Component->EquipItem(Slot, SwordId).IsSuccess());
+	TestFalse(TEXT("NPC local equip rejects an incompatible bow"), Component->EquipItem(Slot, BowId).IsSuccess());
+	TestEqual(TEXT("NPC keeps its sword after rejection"), NPC->GetEquipmentData().Slots.FindRef(Slot), SwordId);
+	TestEqual(TEXT("NPC does not claim player inventory"), F.Inventory->GetAvailableItemCount(SwordId), 1);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentTagRestoreTest, "IronicRPG.Equipment.Compatibility.RestoreAndRepair",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEquipmentTagRestoreTest::RunTest(const FString&)
+{
+	EquipmentTests::FFixture F;
+	F.AddCharacters(true);
+	const FGameplayTag Slot = TAG_EquipmentTestHand;
+	const FRPGId SwordId = F.Sword->GetId();
+	const FRPGId SecondId = F.Second->GetId();
+	TestTrue(TEXT("Legacy definitions are ready with matching slots and empty requirements"), F.Inventory->IsEquipmentReady());
+	URPGSaveGame* Save = NewObject<URPGSaveGame>();
+	F.Characters->SaveDataTo(Save->SaveModules.Add(F.Characters->GetSaveModuleType()));
+	F.Inventory->SaveDataTo(Save->SaveModules.Add(F.Inventory->GetSaveModuleType()));
+	TArray<uint8> Bytes;
+	TestTrue(TEXT("Serialize the equipped legacy loadout"), UGameplayStatics::SaveGameToMemory(Save, Bytes));
+	const auto* Loaded = Cast<URPGSaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes));
+	if (!TestNotNull(TEXT("Read saved loadout"), Loaded)) { return false; }
+
+	F.HandSlot(F.Second).RequiredItemTags.AddTag(TAG_EquipmentTestBow);
+	TStrongObjectPtr<UInventoryTestObserver> Observer(NewObject<UInventoryTestObserver>());
+	F.Inventory->OnEquipmentPrepared.AddDynamic(Observer.Get(), &UInventoryTestObserver::Completed);
+	F.Inventory->LoadDataFrom(Loaded->SaveModules.FindChecked(F.Inventory->GetSaveModuleType()));
+	F.Characters->LoadDataFrom(Loaded->SaveModules.FindChecked(F.Characters->GetSaveModuleType()));
+	F.Inventory->PrepareEquipment();
+	TestFalse(TEXT("Restore rejects the now-incompatible saved loadout"), F.Inventory->IsEquipmentReady());
+	const FString& Diagnostic = Observer->Result.Diagnostic;
+	TestTrue(TEXT("Diagnostic identifies character, slot and item"), Diagnostic.Contains(SecondId.ToString()) &&
+		Diagnostic.Contains(Slot.ToString()) && Diagnostic.Contains(SwordId.ToString()));
+	TestEqual(TEXT("Incompatible save retains its original reference"), F.Inventory->GetCharacterEquipment(SecondId).Slots.FindRef(Slot), SwordId);
+	TestEqual(TEXT("The saved copy remains reserved until explicitly removed"), F.Inventory->GetAvailableItemCount(SwordId), 0);
+	TestTrue(TEXT("Unequip can repair an incompatible saved slot"), F.Inventory->UnequipItem(SecondId, Slot).IsSuccess());
+	TestTrue(TEXT("Preparation succeeds after repair"), F.Inventory->IsEquipmentReady());
+	TestEqual(TEXT("Repair releases exactly one copy"), F.Inventory->GetAvailableItemCount(SwordId), 1);
+
+	F.Characters->CharacterDataMap.Reset();
+	F.Inventory->LoadDataFrom(FInstancedStruct());
+	F.AddCharacters(true);
+	TestFalse(TEXT("Incompatible authored default prevents the initial grant"), F.Inventory->IsEquipmentReady());
+	TestTrue(TEXT("The grant remains pending for an invalid default"), F.Inventory->GetCharacterEquipment(SecondId).bPendingInitialGrant);
+	TestEqual(TEXT("Incompatible default does not partially grant equipment"), F.Inventory->GetItemCount(SwordId), 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentOwnershipTest, "IronicRPG.Equipment.OwnershipAndReplacement",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FEquipmentOwnershipTest::RunTest(const FString&)
@@ -619,6 +799,9 @@ bool FEquipmentOwnershipTest::RunTest(const FString&)
 	TestTrue(TEXT("Second offline character equips"), F.Inventory->EquipItem(F.Second->GetId(), TAG_EquipmentTestHand, F.Sword->GetId()).IsSuccess());
 	TestEqual(TEXT("Equipped items remain owned"), F.Inventory->GetItemCount(F.Sword->GetId()), 2);
 	TestEqual(TEXT("Both copies reserved across the roster"), F.Inventory->GetAvailableItemCount(F.Sword->GetId()), 0);
+	const FEquipmentInventoryEntry Occupied = F.Inventory->GetEquipmentInventorySnapshot().FindRef(F.Sword->GetId());
+	TestEqual(TEXT("Both roster assignments are visible"), Occupied.Assignments.Num(), 2);
+	TestEqual(TEXT("The view exposes zero free copies"), Occupied.AvailableQuantity, 0);
 	TestFalse(TEXT("Occupied items cannot be destroyed"), F.Inventory->RemoveItem(F.Sword->GetId(), 1).IsSuccess());
 	TestFalse(TEXT("Occupied items cannot be used"), F.Inventory->UseItem(F.Sword->GetId(), {}).IsSuccess());
 	F.Inventory->AddItem(F.Armor->GetId(), 1);
@@ -632,6 +815,13 @@ bool FEquipmentOwnershipTest::RunTest(const FString&)
 	TestTrue(TEXT("Replace back"), F.Inventory->EquipItem(F.First->GetId(), TAG_EquipmentTestHand, F.Sword->GetId()).IsSuccess());
 	TestTrue(TEXT("Unequip releases one copy"), F.Inventory->UnequipItem(F.First->GetId(), TAG_EquipmentTestHand).IsSuccess());
 	TestEqual(TEXT("Available copy"), F.Inventory->GetAvailableItemCount(F.Sword->GetId()), 1);
+	const FEquipmentInventoryEntry Released = F.Inventory->GetEquipmentInventorySnapshot().FindRef(F.Sword->GetId());
+	TestEqual(TEXT("The released copy becomes available in the view"), Released.AvailableQuantity, 1);
+	if (TestEqual(TEXT("Only one assignment remains"), Released.Assignments.Num(), 1))
+	{
+		TestEqual(TEXT("Unequip only clears the selected owner's assignment"), Released.Assignments[0].CharacterId, F.Second->GetId());
+		TestTrue(TEXT("The view exposes the occupied slot"), Released.Assignments[0].Slot == TAG_EquipmentTestHand);
+	}
 	TestTrue(TEXT("Explicitly destroy released copy"), F.Inventory->RemoveItem(F.Sword->GetId(), 1).IsSuccess());
 	return true;
 }

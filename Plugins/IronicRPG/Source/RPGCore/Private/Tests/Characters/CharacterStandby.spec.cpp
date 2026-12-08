@@ -3,7 +3,7 @@
 
 #include "Tests/Characters/CharacterStandbyTestTypes.h"
 #include "Characters/CombatSignalSubsystem.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"

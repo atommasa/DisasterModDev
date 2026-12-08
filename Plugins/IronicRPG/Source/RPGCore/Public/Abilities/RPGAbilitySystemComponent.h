@@ -11,7 +11,7 @@
 #include "Engine/StreamableManager.h"
 #include "Input/NativeInputTags.h"
 #include "Input/TaggedInputEvent.h"
-#include "CharacterAbilitySystemComponent.generated.h"
+#include "RPGAbilitySystemComponent.generated.h"
 
 class URPGGameplayAbility;
 
@@ -29,9 +29,9 @@ DECLARE_DELEGATE_RetVal_OneParam(EInputRouteResult, FInputTagListener, const FGa
 DECLARE_DELEGATE_RetVal_OneParam(EInputRouteResult, FTaggedInputEventListener, const FTaggedInputEvent&);
 
 /**
- * This class extends the UAbilitySystemComponent to provide additional functionality specific to character abilities in the RPG game.
+ * Extends GAS with RPG ability assets, loadouts, and tagged input.
  */
-UCLASS()
+UCLASS(ClassGroup=(AbilitySystem), meta=(BlueprintSpawnableComponent))
 class RPGCORE_API URPGAbilitySystemComponent : public UAbilitySystemComponent
 {
 	GENERATED_BODY()
@@ -70,12 +70,12 @@ public:
 	const TMap<FRPGId, FAbilityData>& GetLearnedAbilities() const { return LearnedAbilities; }
 	const TMap<FGameplayTag, FRPGId>& GetEquippedAbilities() const { return EquippedAbilities; }
 
-	// Learns a new ability for the character using the provided AbilityId
+	// Learns an ability by ID. Character restrictions require a matching character owner.
 	UFUNCTION(BlueprintCallable, Category = "Ability")
 	virtual void LearnAbility(const FAbilityData& AbilityData);
 	virtual void LearnAbility(const FAbilityData& AbilityData, TFunction<void(const FAbilityData&)> OnLearnedCallback);
 
-	// Learns multiple new abilities for the character using the provided array of AbilityData
+	// Learns multiple abilities using the same eligibility rules as LearnAbility.
 	UFUNCTION(BlueprintCallable, Category = "Ability")
 	virtual void LearnAbilities(const TArray<FAbilityData>& AbilitiesData);
 	virtual void LearnAbilities(const TArray<FAbilityData>& AbilitiesData, TFunction<void(const TArray<FAbilityData>&)> OnLearnedCallback);
@@ -106,6 +106,10 @@ public:
 
 	UFUNCTION(BlueprintCallable, Category = "Ability")
 	virtual void UnequipAbilityByInputId(UPARAM(meta=(Categories = "Input")) const FGameplayTag& InputTag);
+
+	EAbilitySlotResult GetAbilitySlotEligibility(FRPGId AbilityId) const;
+	EAbilitySlotResult TryEquipAbilityById(FRPGId AbilityId, const FGameplayTag& InputTag);
+	EAbilitySlotResult TryUnequipAbilityByInputId(const FGameplayTag& InputTag);
 
 public:
 	// Copies current candidates without learning, loading, equipping, or activating abilities.
@@ -143,6 +147,7 @@ public:
 private:
 	friend class ABaseCharacter;
 	void ResetAbilitiesForCharacterData();
+	void UpdateAbilitySlot(const FGameplayTag& InputTag, FRPGId AbilityId);
 
 protected:
 	void OnLearnedAbility(class UAbilityAsset* AbilityAsset, const FAbilityData& AbilityData);

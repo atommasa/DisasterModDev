@@ -23,6 +23,8 @@
 #include "Misc/FileHelper.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/ScopeExit.h"
+#include "Items/ItemAsset.h"
 #include "HAL/FileManager.h"
 #include "TimerManager.h"
 #include "QuestAcceptAsyncAction.h"
@@ -37,6 +39,7 @@
 #include "Characters/EnemyGroup.h"
 #include "Characters/Components/CombatComponent.h"
 #include "Tests/EnemyGroupTestSupport.h"
+#include "Levels/RPGWorldSettings.h"
 
 namespace QuestManagementTests
 {
@@ -342,6 +345,157 @@ bool FQuestManagementLifecycle::RunTest(const FString&)
 	CollectGarbage(RF_NoFlags);
 	TestFalse(TEXT("History does not retain live instances or goals"), Released.IsValid());
 	TestEqual(TEXT("History survives live instance collection"), F.Service->GetQuestHistory().Num(), 2);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestCompletionRewards, "IronicRPG.Quest.Runtime.CompletionRewards",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FQuestCompletionRewards::RunTest(const FString&)
+{
+	FFixture F;
+	const FString PackageName = TEXT("/Temp/QuestRewardAutomation/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	TStrongObjectPtr<UItemAsset> Item(NewObject<UItemAsset>(CreatePackage(*PackageName), TEXT("QuestReward")));
+	const FRPGId ItemId(FName(TEXT("i9675")));
+	*FindFProperty<FStructProperty>(UItemAsset::StaticClass(), TEXT("Id"))->ContainerPtrToValuePtr<FRPGId>(Item.Get()) = ItemId;
+	const FPrimaryAssetId AssetId = ItemId.ToPrimaryAssetId();
+	UAssetManager::Get().RegisterSpecificPrimaryAsset(AssetId, FAssetData(Item.Get()));
+	ON_SCOPE_EXIT
+	{
+		UAssetManager::Get().UnloadPrimaryAsset(AssetId);
+		UAssetManager::Get().RemovePrimaryAssetsForTypeInMountPoint(UItemAsset::GetAssetTypeStatic(), PackageName);
+	};
+
+	UQuest* Definition = GetMutableDefault<UQuestManagementTestDefinition>();
+	const TGuardValue<FGameplayRewards> RestoreRewards(Definition->CompletionRewards, {});
+	auto& Reward = Definition->CompletionRewards.Items.AddDefaulted_GetRef();
+	Reward.ItemId = ItemId;
+	Reward.Quantity = 2;
+
+	TStrongObjectPtr<UQuestInstance> Failed(F.Accept());
+	if (!TestNotNull(TEXT("Quest with a reward is accepted"), Failed.Get())) { return false; }
+	TestTrue(TEXT("The first run reaches a failed End"), Failed->GetCurrentObjectives()[0]->FailObjective());
+	TestEqual(TEXT("Failure grants nothing"), Failed->GetRewardResult().State, EQuestRewardState::NotGranted);
+
+	TStrongObjectPtr<UQuestInstance> Cancelled(F.Accept());
+	if (!TestNotNull(TEXT("Quest can be accepted again"), Cancelled.Get())) { return false; }
+	Cancelled->CancelQuest();
+	TestEqual(TEXT("Cancellation grants nothing"), Cancelled->GetRewardResult().State, EQuestRewardState::NotGranted);
+
+	TStrongObjectPtr<UQuestInstance> Succeeded(F.Accept());
+	if (!TestNotNull(TEXT("Reward is captured for the accepted run"), Succeeded.Get())) { return false; }
+	Reward.Quantity = 0;
+	UQuestObjective* CompletedGoal = Succeeded->GetCurrentObjectives()[0];
+	TestTrue(TEXT("The current run reaches the successful End"), CompletedGoal->CompleteObjective());
+	TestEqual(TEXT("Successful End grants the captured reward"), Succeeded->GetRewardResult().State, EQuestRewardState::Granted);
+	TestFalse(TEXT("An already completed objective cannot claim again"), CompletedGoal->CompleteObjective());
+	const auto History = F.Service->GetQuestHistory(Succeeded->GetQuestId());
+	TestTrue(TEXT("One successful reward outcome is recorded"), History.Num() == 3 && History.Last().RewardResult.State == EQuestRewardState::Granted);
+
+	TStrongObjectPtr<UQuestInstance> InvalidReward(F.Accept());
+	if (!TestNotNull(TEXT("The next run has an invalid reward"), InvalidReward.Get())) { return false; }
+	TestTrue(TEXT("The invalid reward run reaches its authored End"), InvalidReward->GetCurrentObjectives()[0]->CompleteObjective());
+	TestEqual(TEXT("Reward validation does not change the Quest End result"), InvalidReward->GetQuestStatus(), EQuestStatus::Succeeded);
+	TestEqual(TEXT("Invalid reward failure is visible"), InvalidReward->GetRewardResult().State, EQuestRewardState::Failed);
+	TestFalse(TEXT("Reward failure includes a diagnostic"), InvalidReward->GetRewardResult().Diagnostic.IsEmpty());
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestEncounterCompletion, "IronicRPG.Quest.Runtime.EncounterCompletion",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FQuestEncounterCompletion::RunTest(const FString&)
+{
+	FFixture F;
+	auto* Provider = IEnemyEncounterProvider::Find(F.World);
+	if (!TestNotNull(TEXT("The game supplies its encounter save provider"), Provider)) { return false; }
+	FEnemyEncounterKey Key;
+	Key.ZoneId = FRPGId(TEXT("z.QuestEncounterAutomation"));
+	Key.EncounterId = TEXT("TestAmbush");
+	auto* Settings = CastChecked<ARPGWorldSettings>(F.World->GetWorldSettings());
+	*FindFProperty<FStructProperty>(Settings->GetClass(), TEXT("GameZoneId"))->ContainerPtrToValuePtr<FRPGId>(Settings) = Key.ZoneId;
+	auto* Group = F.World->SpawnActor<AEnemyGroup>();
+	Group->bAllowFutureEnemies = true;
+	Group->bPersistWhenCleared = true;
+	Group->bClearOnDefeatAll = false;
+	Group->EncounterId = Key.EncounterId;
+	AActor* Survivor = UE::IronicRPG::Tests::CreateCombatActor(*F.World);
+	AActor* Unrelated = UE::IronicRPG::Tests::CreateCombatActor(*F.World);
+	if (!TestTrue(TEXT("Register a living encounter member"), Group->RegisterEnemy(Survivor).IsValid())) { return false; }
+	auto* Definition = GetMutableDefault<UQuestManagementTestDefinition>();
+	const TGuardValue<TArray<FEnemyEncounterKey>> RestoreGate(Definition->BlockAcceptanceWhenCleared, { Key });
+	const TGuardValue<TArray<FEnemyEncounterKey>> RestoreRetirement(Definition->RetireEncountersOnSuccess, { Key });
+	if (!TestNotNull(TEXT("The encounter is eligible before success"), F.Accept())) { return false; }
+	F.Live()->FailObjective();
+	TestFalse(TEXT("A failing End never clears the encounter"), Provider->IsEnemyEncounterCleared(*F.World, Key));
+	TestTrue(TEXT("A failing End leaves members in play"), IsValid(Survivor));
+	if (!TestNotNull(TEXT("The quest can be retried after failure"), F.Accept())) { return false; }
+	F.Live(F.Observer->Goals.Num() - 1)->CompleteObjective();
+	TestTrue(TEXT("Successful End clears the encounter through the save provider"), Provider->IsEnemyEncounterCleared(*F.World, Key));
+	TestFalse(TEXT("Successful End removes the living encounter member"), IsValid(Survivor));
+	TestTrue(TEXT("Other enemies remain in play"), IsValid(Unrelated));
+	TestNull(TEXT("The configured acceptance gate rejects the cleared encounter"), F.Accept());
+	TStrongObjectPtr<UQuestObjectiveDefeatEnemyGroup> SavedGoal(NewObject<UQuestObjectiveDefeatEnemyGroup>());
+	SavedGoal->EnemyGroupReference = TSoftObjectPtr<AEnemyGroup>(FSoftObjectPath(TEXT("/Game/Test/Absent.Absent:PersistentLevel.EnemyGroup")));
+	SavedGoal->SavedEncounter = Key;
+	AActor* Context = F.World->SpawnActor<AActor>();
+	TStrongObjectPtr<UQuestObjective> Goal(SavedGoal->CreateExecutionInstance(Context));
+	if (!TestNotNull(TEXT("Create the saved-clear objective execution"), Goal.Get())) { return false; }
+	if (!TestTrue(TEXT("Activate the saved-clear objective"), Goal->ActivateObjective(Context))) { return false; }
+	TestEqual(TEXT("An objective can acknowledge a saved clear while its group is unloaded"), Goal->GetObjectiveState(), EQuestObjectiveState::Succeeded);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestJournalSnapshot, "IronicRPG.Quest.Runtime.Journal",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FQuestJournalSnapshot::RunTest(const FString&)
+{
+	FFixture F;
+	auto* Definition = GetMutableDefault<UQuestManagementTestDefinition>();
+	const TGuardValue<FGameplayTag> RestoreCategory(Definition->QuestCategory.Tag, RPGQuestCategory::Main);
+	auto* Field = FindFProperty<FTextProperty>(Definition->GetClass(), TEXT("Description"));
+	const TGuardValue<FText> RestoreDescription(*Field->ContainerPtrToValuePtr<FText>(Definition), FText::FromString(TEXT("Journal quest details.")));
+	F.Definition()->Description = FText::FromString(TEXT("Find the supplies."));
+	int32 Notifications = 0;
+	auto& Changed = F.Service->OnQuestJournalChanged();
+	const FDelegateHandle Handle = Changed.AddLambda([&Notifications]() { ++Notifications; });
+	ON_SCOPE_EXIT { Changed.Remove(Handle); };
+
+	TestTrue(TEXT("An empty journal contains no quests"), F.Service->ReadQuestJournal().IsEmpty());
+	const auto* First = F.Accept();
+	if (!TestNotNull(TEXT("Main quest accepted"), First)) { return false; }
+	UQuestObjective* Goal = First->GetCurrentObjectives()[0];
+	Goal->ReportProgress(0.5f);
+	TArray<FQuestJournalEntry> Journal = F.Service->ReadQuestJournal();
+	if (!TestEqual(TEXT("An accepted quest appears once"), Journal.Num(), 1)) { return false; }
+	TestEqual(TEXT("The entry captures the authored category"), Journal[0].Category, FGameplayTag(RPGQuestCategory::Main));
+	TestEqual(TEXT("The entry retains the authored description"), Journal[0].Description.ToString(), FString(TEXT("Journal quest details.")));
+	TestEqual(TEXT("The current stage comes from the graph"), Journal[0].Stage.ToString(), FString(TEXT("Collect supplies")));
+	TestTrue(TEXT("Objectives include their description"), Journal[0].Objectives.ToString().Contains(TEXT("Find the supplies.")));
+	TestTrue(TEXT("Progress updates the journal"), Journal[0].Objectives.ToString().Contains(TEXT("50")));
+	TestFalse(TEXT("The quest is still active"), Journal[0].bCompleted);
+
+	Goal->CompleteObjective();
+	Journal = F.Service->ReadQuestJournal();
+	if (!TestEqual(TEXT("Completing preserves a single journal entry"), Journal.Num(), 1)) { return false; }
+	TestTrue(TEXT("The quest is now complete"), Journal[0].bCompleted);
+	TestEqual(TEXT("The completed entry retains its description"), Journal[0].Description.ToString(), FString(TEXT("Journal quest details.")));
+	TestTrue(TEXT("Closed objectives retain their state"), Journal[0].Objectives.ToString().Contains(TEXT("Completed")));
+
+	Definition->QuestCategory.Tag = RPGQuestCategory::Side;
+	const auto* Replay = F.Accept();
+	if (!TestNotNull(TEXT("Quest can be accepted again"), Replay)) { return false; }
+	Journal = F.Service->ReadQuestJournal();
+	if (!TestEqual(TEXT("An active replay replaces the historical row"), Journal.Num(), 1)) { return false; }
+	TestFalse(TEXT("The replay is in progress"), Journal[0].bCompleted);
+	TestEqual(TEXT("The replay uses the latest authored category"), Journal[0].Category, FGameplayTag(RPGQuestCategory::Side));
+
+	const auto* Legacy = FQuestSubsystemTestAccess::Accept(F.Service, UQuestManagementTestOtherDefinition::StaticClass(), F.Game.Get());
+	if (!TestNotNull(TEXT("An unclassified legacy quest is still accepted"), Legacy)) { return false; }
+	Journal = F.Service->ReadQuestJournal();
+	TestTrue(TEXT("Unclassified quests appear in Other"), Journal.ContainsByPredicate([Legacy](const FQuestJournalEntry& Entry)
+	{
+		return Entry.QuestId == Legacy->GetQuestId() && Entry.Category == RPGQuestCategory::Other;
+	}));
+	TestTrue(TEXT("Accept, progress and completion notify observers"), Notifications >= 3);
 	return true;
 }
 

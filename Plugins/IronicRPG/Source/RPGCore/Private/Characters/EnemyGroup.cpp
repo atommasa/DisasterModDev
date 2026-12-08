@@ -14,9 +14,26 @@ AEnemyGroup::AEnemyGroup()
 	SetRootComponent(CreateDefaultSubobject<USceneComponent>(TEXT("Root")));
 }
 
+void AEnemyGroup::PreInitializeComponents()
+{
+	Super::PreInitializeComponents();
+	if (HasAuthority() && IsEncounterCleared())
+	{
+		for (const auto& Reference : PlacedEnemies)
+		{
+			AActor* Enemy = Reference.Get();
+			if (IsValid(Enemy) && Enemy->GetWorld() == GetWorld()) { RemoveEnemy(Enemy); }
+		}
+	}
+}
+
 void AEnemyGroup::BeginPlay()
 {
 	Super::BeginPlay();
+	if (bPersistWhenCleared && !GetEncounterKey().IsValid())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Enemy Group %s needs a Zone Id and an Encounter Id to persist."), *GetPathName());
+	}
 	InitializeRoster();
 }
 
@@ -39,6 +56,11 @@ AEnemyGroup* AEnemyGroup::ResolveReference(const TSoftObjectPtr<AEnemyGroup>& Re
 void AEnemyGroup::InitializeRoster()
 {
 	if (bInitialized || bEndingPlay || !GetWorld() || !GetWorld()->IsGameWorld()) { return; }
+	if (IsEncounterCleared())
+	{
+		bInitialized = bRegistrationComplete = true;
+		return;
+	}
 	bInitialized = bInitializing = true;
 	for (const auto& Reference : PlacedEnemies)
 	{
@@ -53,12 +75,18 @@ void AEnemyGroup::InitializeRoster()
 	}
 	bRegistrationComplete = !bAllowFutureEnemies;
 	bInitializing = false;
+	RecordFullDefeat();
 }
 
 FGuid AEnemyGroup::ReserveEnemy()
 {
 	InitializeRoster();
 	LastDiagnostic.Reset();
+	if (IsEncounterCleared())
+	{
+		LastDiagnostic = TEXT("This Enemy Group has already been cleared.");
+		return {};
+	}
 	if (!HasAuthority() || !bInitialized || bRegistrationComplete || bEndingPlay)
 	{
 		LastDiagnostic = TEXT("Enemy Group registration is closed. Enable Allow Future Enemies and reserve before completing registration.");
@@ -95,6 +123,11 @@ FGuid AEnemyGroup::RegisterEnemy(AActor* Enemy, FGuid Reservation)
 			LastDiagnostic = TEXT("One enemy instance cannot fill multiple reservations.");
 			return {};
 		}
+	}
+	if (IsEncounterCleared())
+	{
+		LastDiagnostic = TEXT("This Enemy Group has already been cleared.");
+		return {};
 	}
 	if (!Reservation.IsValid())
 	{
@@ -149,6 +182,7 @@ FEnemyGroupProgress AEnemyGroup::GetGroupProgress()
 	Result.PlannedCount = Members.Num();
 	Result.bRegistrationComplete = bRegistrationComplete;
 	Result.bUnavailable = bEndingPlay;
+	Result.bCleared = IsEncounterCleared();
 	for (const auto& Pair : Members)
 	{
 		Result.RegisteredCount += Pair.Value.bRegistered;
@@ -156,6 +190,66 @@ FEnemyGroupProgress AEnemyGroup::GetGroupProgress()
 		Result.bHasMissingMembers |= Pair.Value.bMissing;
 	}
 	return Result;
+}
+
+FEnemyEncounterKey AEnemyGroup::GetEncounterKey() const
+{
+	return bPersistWhenCleared ? FEnemyEncounterKey::FromWorld(GetWorld(), EncounterId) : FEnemyEncounterKey();
+}
+
+bool AEnemyGroup::IsEncounterCleared() const
+{
+	const FEnemyEncounterKey Key = GetEncounterKey();
+	const UWorld* World = GetWorld();
+	if (!Key.IsValid() || !World) { return false; }
+	const auto* Provider = IEnemyEncounterProvider::Find(World);
+	return Provider && Provider->IsEnemyEncounterCleared(*World, Key);
+}
+
+bool AEnemyGroup::CanSpawnEnemies() const { return !bEndingPlay && !IsEncounterCleared(); }
+
+void AEnemyGroup::RecordFullDefeat()
+{
+	if (!bPersistWhenCleared || !bClearOnDefeatAll || !bRegistrationComplete || Members.IsEmpty() || bEndingPlay || !HasAuthority()) { return; }
+	for (const auto& Pair : Members)
+	{
+		if (!Pair.Value.bRegistered || !Pair.Value.bDefeated || Pair.Value.bMissing) { return; }
+	}
+	UWorld* World = GetWorld();
+	const FEnemyEncounterKey Key = GetEncounterKey();
+	if (auto* Provider = Key.IsValid() ? IEnemyEncounterProvider::Find(World) : nullptr)
+	{
+		Provider->ClearEnemyEncounter(*World, Key, false);
+	}
+}
+
+void AEnemyGroup::RemoveEnemy(AActor* Enemy)
+{
+	if (!IsValid(Enemy) || !Enemy->HasAuthority() || Enemy->IsActorBeingDestroyed()) { return; }
+	Enemy->SetActorEnableCollision(false);
+	Enemy->SetActorHiddenInGame(true);
+	Enemy->Destroy(false, false);
+}
+
+void AEnemyGroup::RetireLiveMembers()
+{
+	if (!HasAuthority() || bEndingPlay || !IsEncounterCleared()) { return; }
+	bRegistrationComplete = true;
+	TArray<TWeakObjectPtr<AActor>> Enemies;
+	for (const auto& Reference : PlacedEnemies)
+	{
+		if (auto* Enemy = Reference.Get(); IsValid(Enemy) && Enemy->GetWorld() == GetWorld()) { Enemies.AddUnique(Enemy); }
+	}
+	for (const auto& Pair : Members) { Enemies.AddUnique(Pair.Value.Enemy); }
+	for (const auto& Weak : Enemies)
+	{
+		if (auto* Enemy = Weak.Get())
+		{
+			const auto* Combat = Enemy->FindComponentByClass<UCombatComponent>();
+			if (Combat && !Combat->IsCharacterDead()) { RemoveEnemy(Enemy); }
+		}
+	}
+	NotifyChanged();
 }
 
 void AEnemyGroup::RefreshMembers()
@@ -190,6 +284,7 @@ void AEnemyGroup::HandleEnemyEndPlay(AActor* Enemy, EEndPlayReason::Type)
 void AEnemyGroup::NotifyChanged()
 {
 	if (bInitializing) { return; }
+	RecordFullDefeat();
 	if (bNotifying) { bNotificationPending = true; return; }
 	TStrongObjectPtr<AEnemyGroup> KeepAlive(this);
 	TGuardValue<bool> Guard(bNotifying, true);

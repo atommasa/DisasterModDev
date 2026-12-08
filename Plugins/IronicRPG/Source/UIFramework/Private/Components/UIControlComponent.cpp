@@ -15,7 +15,6 @@
 #include "Kismet/GameplayStatics.h"
 #include "Layout/WidgetPath.h"
 #include "RPGRootUILayout.h"
-#include "Widgets/MenuBase.h"
 #include "Widgets/NavigationInterface.h"
 #include "Widgets/SViewport.h"
 #include "Widgets/UIWidgetStack.h"
@@ -307,7 +306,7 @@ void UUIControlComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UUIControlComponent::Navigate(const FInputActionValue& Value)
 {
-    if (HasTaggedInputControl()) { return; }
+    if (!CanDispatchMappedInput() || HasTaggedInputControl()) { return; }
     const FVector2D Input = Value.Get<FVector2D>();
 
     if (Input.IsNearlyZero())
@@ -373,26 +372,27 @@ void UUIControlComponent::StopNavigate(const FInputActionValue& Value)
 
 void UUIControlComponent::SwitchUIPage(const FInputActionValue& Value)
 {
-    if (HasTaggedInputControl()) { return; }
+    if (!CanDispatchMappedInput() || IsExclusiveMenuOnStack() || HasTaggedInputControl()) { return; }
     const float DirectionValue = Value.Get<float>();
     if (FMath::IsNearlyZero(DirectionValue))
     {
         return;
     }
 
-    if (UMenuBase* Menu = Cast<UMenuBase>(GetTopInteractiveWidget()))
+    UWidgetBase* Page = GetTopInteractiveWidget();
+    if (Page && Page->HandlesPageSwitchInput())
     {
         HideWidgetMouse();
-        if (GetTopInteractiveWidget() == Menu)
+        if (GetTopInteractiveWidget() == Page)
         {
-            Menu->SwitchWidgetByDirection(DirectionValue > 0.0f ? EUINavigation::Right : EUINavigation::Left);
+            Page->HandlePageSwitchInput(DirectionValue > 0.0f ? EUINavigation::Right : EUINavigation::Left);
         }
     }
 }
 
 void UUIControlComponent::Confirm()
 {
-    if (HasTaggedInputControl()) { return; }
+    if (!CanDispatchMappedInput() || HasTaggedInputControl()) { return; }
     if (UWidgetBase* TopWidget = GetTopInteractiveWidget())
     {
         TopWidget->Confirm();
@@ -402,7 +402,7 @@ void UUIControlComponent::Confirm()
 
 void UUIControlComponent::Cancel()
 {
-    if (HasTaggedInputControl()) { return; }
+    if (!CanDispatchMappedInput() || IsExclusiveMenuOnStack() || HasTaggedInputControl()) { return; }
     if (UWidgetBase* TopWidget = GetTopInteractiveWidget())
     {
         TopWidget->Cancel();
@@ -436,8 +436,80 @@ bool UUIControlComponent::InitializeRootLayout()
     return true;
 }
 
-UWidgetBase* UUIControlComponent::PushWidget(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args, bool bClosePreviousWidget)
+UWidgetBase* UUIControlComponent::PushWidget(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args,
+    bool bClosePreviousWidget, FGameplayTag MenuAuthorityTag)
 {
+    return PushWidgetInternal(Layer, WidgetClass, Args, bClosePreviousWidget, MenuAuthorityTag);
+}
+
+bool UUIControlComponent::BeginExclusiveMenu(FGuid RequestId, FGameplayTag AuthorityTag)
+{
+    auto* Player = Cast<ARPGPlayerController>(GetOwner());
+    if (bEndingUIControl || !RequestId.IsValid() || !AuthorityTag.IsValid() || !Player || !Player->IsLocalController()) { return false; }
+    if (ExclusiveMenuRequestId.IsValid()) { return ExclusiveMenuRequestId == RequestId && ExclusiveMenuAuthorityTag == AuthorityTag; }
+
+    ExclusiveMenuRequestId = RequestId;
+    ExclusiveMenuAuthorityTag = AuthorityTag;
+    if (!Player->SetExclusiveControlMode(RequestId, ERPGControlMode::None))
+    {
+        ExclusiveMenuRequestId.Invalidate();
+        ExclusiveMenuAuthorityTag = {};
+        return false;
+    }
+    EndTaggedInputCapture();
+    return ExclusiveMenuRequestId == RequestId;
+}
+
+UWidgetBase* UUIControlComponent::PushExclusiveMenu(FGuid RequestId, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args)
+{
+    if (!RequestId.IsValid() || RequestId != ExclusiveMenuRequestId) { return nullptr; }
+    return PushWidgetInternal(ERPGUILayer::Menu, WidgetClass, Args, true, ExclusiveMenuAuthorityTag, RequestId);
+}
+
+void UUIControlComponent::SetExclusiveMenuInputEnabled(FGuid RequestId, bool bEnabled)
+{
+    if (!RequestId.IsValid() || RequestId != ExclusiveMenuRequestId) { return; }
+    if (auto* Player = Cast<ARPGPlayerController>(GetOwner()))
+    {
+        Player->SetExclusiveControlMode(RequestId, bEnabled && IsExclusiveMenuOnStack() ? ERPGControlMode::UI : ERPGControlMode::None);
+    }
+}
+
+bool UUIControlComponent::IsExclusiveMenuOnStack() const
+{
+    return ExclusiveMenuRequestId.IsValid() && GetMenuAuthorityTag() == ExclusiveMenuAuthorityTag;
+}
+
+void UUIControlComponent::HideExclusiveMenu(FGuid RequestId)
+{
+    if (RequestId != ExclusiveMenuRequestId || !IsExclusiveMenuOnStack()) { return; }
+    if (UUIWidgetStack* Stack = GetStackForLayer(ERPGUILayer::Menu))
+    {
+        Stack->RemoveWidget(GetMenuAuthorityWidget());
+        RefreshInputState();
+    }
+}
+
+void UUIControlComponent::EndExclusiveMenu(FGuid RequestId, ERPGControlMode NextMode)
+{
+    if (!RequestId.IsValid() || RequestId != ExclusiveMenuRequestId) { return; }
+
+    HideExclusiveMenu(RequestId);
+    ExclusiveMenuRequestId.Invalidate();
+    ExclusiveMenuAuthorityTag = {};
+    if (auto* Player = Cast<ARPGPlayerController>(GetOwner())) { Player->ReleaseExclusiveControl(RequestId, NextMode); }
+    RefreshInputState();
+}
+
+UWidgetBase* UUIControlComponent::PushWidgetInternal(ERPGUILayer Layer, TSubclassOf<UWidgetBase> WidgetClass, const FRPGUIOpenArgs& Args,
+    bool bClosePreviousWidget, FGameplayTag MenuAuthorityTag, FGuid RequestId)
+{
+    if (RequestId != ExclusiveMenuRequestId) { return nullptr; }
+    if (MenuAuthorityTag.IsValid() && (Layer != ERPGUILayer::Menu || GetMenuAuthorityTag().IsValid()))
+    {
+        return nullptr;
+    }
+
     if (!WidgetClass)
     {
         UE_LOG(LogTemp, Error, TEXT("PushWidget failed: WidgetClass is null."));
@@ -498,7 +570,9 @@ UWidgetBase* UUIControlComponent::PushWidget(ERPGUILayer Layer, TSubclassOf<UWid
         *GetNameSafe(NewWidget->GetRootWidget())
     );
 
-    if (!Stack->PushWidget(NewWidget, bClosePreviousWidget))
+    if (RequestId != ExclusiveMenuRequestId) { return nullptr; }
+    NewWidget->UIControlComponent = this;
+    if (!Stack->PushWidgetInternal(NewWidget, bClosePreviousWidget, MenuAuthorityTag))
     {
         UE_LOG(
             LogTemp,
@@ -510,15 +584,26 @@ UWidgetBase* UUIControlComponent::PushWidget(ERPGUILayer Layer, TSubclassOf<UWid
         return nullptr;
     }
 
-    NewWidget->InitializeWidget(Args);
+    // Widget construction can enter a modal flow before the stack accepts this page.
+    if (RequestId != ExclusiveMenuRequestId)
+    {
+        Stack->RemoveWidget(NewWidget);
+        RefreshInputState();
+        return nullptr;
+    }
+    if (Stack->ContainsWidget(NewWidget))
+    {
+        NewWidget->InitializeWidget(Args);
+    }
 
     RefreshInputState();
 
-    return NewWidget;
+    return Stack->ContainsWidget(NewWidget) ? NewWidget : nullptr;
 }
 
 void UUIControlComponent::RemoveWidget(ERPGUILayer Layer, UWidgetBase* Widget)
 {
+    if (Layer == ERPGUILayer::Menu && IsExclusiveMenuOnStack() && Widget == GetMenuAuthorityWidget()) { return; }
     if (UUIWidgetStack* Stack = GetStackForLayer(Layer))
     {
         if (Stack->RemoveWidget(Widget))
@@ -530,6 +615,7 @@ void UUIControlComponent::RemoveWidget(ERPGUILayer Layer, UWidgetBase* Widget)
 
 void UUIControlComponent::CloseTopWidget(ERPGUILayer Layer)
 {
+    if (Layer == ERPGUILayer::Menu && IsExclusiveMenuOnStack()) { return; }
     if (UUIWidgetStack* Stack = GetStackForLayer(Layer))
     {
         Stack->PopWidget();
@@ -551,6 +637,7 @@ void UUIControlComponent::CloseTopInteractiveWidget()
 
 bool UUIControlComponent::CloseAllWidgetsInLayer(ERPGUILayer Layer)
 {
+    if (Layer == ERPGUILayer::Menu && IsExclusiveMenuOnStack()) { return false; }
     UUIWidgetStack* Stack = GetStackForLayer(Layer);
     if (!Stack)
     {
@@ -564,6 +651,7 @@ bool UUIControlComponent::CloseAllWidgetsInLayer(ERPGUILayer Layer)
 
 bool UUIControlComponent::PopToWidget(ERPGUILayer Layer, UWidgetBase* WidgetInstance)
 {
+    if (Layer == ERPGUILayer::Menu && IsExclusiveMenuOnStack() && WidgetInstance != GetMenuAuthorityWidget()) { return false; }
     UUIWidgetStack* Stack = GetStackForLayer(Layer);
     if (!Stack || !Stack->PopToWidget(WidgetInstance))
     {
@@ -665,7 +753,10 @@ bool UUIControlComponent::RequestUIControlPreservingPressedKeys(UObject* Source)
 bool UUIControlComponent::RequestUIControlInternal(UObject* Source, bool bPreservePressedKeys)
 {
     ARPGPlayerController* PlayerController = Cast<ARPGPlayerController>(GetOwner());
-    if (bEndingUIControl || !IsValid(Source) || !IsValid(PlayerController) || !PlayerController->IsLocalController()) { return false; }
+    if (bEndingUIControl || ExclusiveMenuRequestId.IsValid() || !IsValid(Source) || !IsValid(PlayerController) || !PlayerController->IsLocalController())
+    {
+        return false;
+    }
     if (UIControlSources.Contains(Source)) { return true; }
     const bool bFirstSource = UIControlSources.IsEmpty() && !bApplyingUIControl;
     UIControlSources.Add(Source);
@@ -740,6 +831,41 @@ UWidgetBase* UUIControlComponent::GetTopInteractiveWidget() const
     }
 
     return GetTopWidget(ERPGUILayer::Menu);
+}
+
+FGameplayTag UUIControlComponent::GetMenuAuthorityTag() const
+{
+    FGameplayTag MenuAuthorityTag;
+    if (const UUIWidgetStack* Stack = GetStackForLayer(ERPGUILayer::Menu))
+    {
+        Stack->GetMenuAuthorityWidget(MenuAuthorityTag);
+    }
+    return MenuAuthorityTag;
+}
+
+UWidgetBase* UUIControlComponent::GetMenuAuthorityWidget() const
+{
+    const UUIWidgetStack* Stack = GetStackForLayer(ERPGUILayer::Menu);
+    FGameplayTag MenuAuthorityTag;
+    return Stack ? Stack->GetMenuAuthorityWidget(MenuAuthorityTag) : nullptr;
+}
+
+bool UUIControlComponent::HasMenuAuthorityTag(FGameplayTag MenuAuthorityTag) const
+{
+    return MenuAuthorityTag.IsValid() && GetMenuAuthorityTag() == MenuAuthorityTag;
+}
+
+bool UUIControlComponent::CanUseMenuShortcut(FGameplayTag MenuAuthorityTag) const
+{
+    if (ExclusiveMenuRequestId.IsValid() || !MenuAuthorityTag.IsValid())
+    {
+        return false;
+    }
+
+    const UUIWidgetStack* Stack = GetStackForLayer(ERPGUILayer::Menu);
+    FGameplayTag ActiveTag;
+    const UWidgetBase* Authority = Stack ? Stack->GetMenuAuthorityWidget(ActiveTag) : nullptr;
+    return !Authority || (ActiveTag == MenuAuthorityTag && Authority == GetTopInteractiveWidget() && Authority->IsVisible());
 }
 
 void UUIControlComponent::AddUIControlTag(FGameplayTag NewTag)
@@ -979,7 +1105,7 @@ void UUIControlComponent::UpdateMousePresentation(bool bPageChanged)
 
 bool UUIControlComponent::HasAnyActiveBlockingWidget() const
 {
-    if (HasOwnedUIControl()) { return true; }
+    if (ExclusiveMenuRequestId.IsValid() || HasOwnedUIControl()) { return true; }
     for (const ERPGUILayer Layer : { ERPGUILayer::Menu, ERPGUILayer::Modal, ERPGUILayer::System })
     {
         if (const UWidgetBase* Widget = GetTopWidget(Layer); Widget && Widget->ShouldBlockGameplayInput())

@@ -121,6 +121,11 @@ FGuid UUIControlComponent::AcquireTaggedInputCapture(UObject* Source, UWidgetBas
 FGuid UUIControlComponent::AcquireTaggedInputCapture(UObject* Source, UWidgetBase* Page, const FTaggedInputCaptureSettings& Settings,
 	FOnCapturedInputEvent Callback, FString& Diagnostic)
 {
+	if (ExclusiveMenuRequestId.IsValid())
+	{
+		Diagnostic = TEXT("Input is reserved by an exclusive menu.");
+		return {};
+	}
 	if (TaggedCaptureHandle.IsValid() && !IsTaggedInputCaptureValid(TaggedCaptureHandle))
 	{ ReleaseTaggedInputCapture(TaggedCaptureHandle); }
 	if (bEndingUIControl || bReleasingTaggedCapture || TaggedCaptureHandle.IsValid() || !IsValid(Source) || !IsValid(Page) || !Callback.IsBound())

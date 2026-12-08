@@ -37,6 +37,8 @@ class RPGCORE_API UBaseControlComponent : public UActorComponent
 		
 protected:
 	virtual void BeginPlay() override;
+	virtual bool AllowsExclusiveUIInput() const { return false; }
+	bool CanDispatchMappedInput() const;
 
 public:
 	UFUNCTION(BlueprintCallable, Category = "Control")
@@ -49,6 +51,9 @@ public:
 	// Get the priority of this control component
 	UFUNCTION(BlueprintCallable, Category = "Control")
 	int32 GetControlPriority() const { return ControlPriority; }
+
+	const UInputMappingContext* GetConfiguredMappingContext() const { return InputMappingContext; }
+	ERPGControlMode GetAllowedControlMode() const { return AllowedControlMode; }
 
 protected:
 	// Input mapping context

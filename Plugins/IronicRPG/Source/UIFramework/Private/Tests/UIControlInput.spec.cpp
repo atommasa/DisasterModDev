@@ -6,7 +6,7 @@
 #include "Misc/ScopedCVar.h"
 #include "Animation/WidgetAnimation.h"
 #include "Characters/CharacterControlComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Components/Button.h"
 #include "Components/OverlaySlot.h"
 #include "Components/UIControlComponent.h"
@@ -160,6 +160,122 @@ bool FUIControlGameplayMouseTest::RunTest(const FString&)
     TestFalse(TEXT("Acquiring UI control before pushing a page keeps the cursor hidden"), F.Controller->ShouldShowMouseCursor());
     F.UI->ReleaseUIControl(F.UI);
     F.CheckGameplay(*this, TEXT("Focused source release"));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUIControlMenuAuthorityTest, "IronicRPG.UIFramework.WidgetStack.MenuShortcutAuthority",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUIControlMenuAuthorityTest::RunTest(const FString&)
+{
+    UIControlInputTests::FFixture F;
+    UClass* RootClass = LoadClass<URPGRootUILayout>(nullptr, TEXT("/Game/WB_RootLayout.WB_RootLayout_C"));
+    if (!TestNotNull(TEXT("Root layout class"), RootClass))
+    {
+        return false;
+    }
+    FindFProperty<FClassProperty>(F.UI->GetClass(), TEXT("RootLayoutClass"))->SetObjectPropertyValue_InContainer(F.UI, RootClass);
+    F.BeginPlay();
+
+    const FGameplayTag PauseTag = FGameplayTag::RequestGameplayTag(TEXT("Menu.State.PauseMenuOpening"));
+    const FGameplayTag MapTag = FGameplayTag::RequestGameplayTag(TEXT("Menu.State.MapMenuOpening"));
+    const ERPGUILayer Menu = ERPGUILayer::Menu;
+    const ERPGUILayer System = ERPGUILayer::System;
+    const FRPGUIOpenArgs Args;
+    UClass* PageClass = UMenuBase::StaticClass();
+
+    TestTrue(TEXT("An empty slot accepts a valid shortcut"), F.UI->CanUseMenuShortcut(MapTag));
+    TestFalse(TEXT("A shortcut requires a tag"), F.UI->CanUseMenuShortcut(FGameplayTag()));
+    TestNull(TEXT("System pages cannot claim Menu authority"), F.UI->PushWidget(System, PageClass, Args, true, MapTag));
+    AddExpectedError(TEXT("PushWidget failed: WidgetClass is null."), EAutomationExpectedErrorFlags::Exact, 1);
+    TestNull(TEXT("A failed push has no owner"), F.UI->PushWidget(Menu, nullptr, Args, true, PauseTag));
+    TestFalse(TEXT("A failed push leaves the slot empty"), F.UI->GetMenuAuthorityTag().IsValid());
+
+    UWidgetBase* Pause = F.UI->PushWidget(Menu, PageClass, Args, true, PauseTag);
+    if (!TestNotNull(TEXT("The pause page can claim the slot"), Pause))
+    {
+        return false;
+    }
+    TestEqual(TEXT("The owner is the pushed instance"), F.UI->GetMenuAuthorityWidget(), Pause);
+    TestTrue(TEXT("The owning shortcut can toggle the foreground page"), F.UI->CanUseMenuShortcut(PauseTag));
+    TestFalse(TEXT("The map shortcut cannot replace pause"), F.UI->CanUseMenuShortcut(MapTag));
+    TestNull(TEXT("A different tag cannot claim an occupied slot"), F.UI->PushWidget(Menu, PageClass, Args, true, MapTag));
+    TestNull(TEXT("The same tag cannot claim a duplicate slot"), F.UI->PushWidget(Menu, PageClass, Args, true, PauseTag));
+
+    UWidgetBase* Overlay = F.UI->PushWidget(Menu, PageClass, Args, false);
+    if (!TestNotNull(TEXT("An untagged page can overlay an owner"), Overlay))
+    {
+        return false;
+    }
+    TestTrue(TEXT("The prior page stays visible for an overlay"), Pause->IsVisible());
+    TestTrue(TEXT("Pause retains exact authority under an overlay"), F.UI->HasMenuAuthorityTag(PauseTag));
+    TestFalse(TEXT("A covered owner cannot toggle"), F.UI->CanUseMenuShortcut(PauseTag));
+    TestFalse(TEXT("An untagged page does not make Map eligible"), F.UI->CanUseMenuShortcut(MapTag));
+    UWidgetBase* Child = F.UI->PushWidget(Menu, PageClass, Args);
+    TestNotNull(TEXT("An untagged page can also hide its predecessor"), Child);
+    TestTrue(TEXT("PopTo restores the owning page"), F.UI->PopToWidget(Menu, Pause));
+    TestTrue(TEXT("The restored owner can toggle"), F.UI->CanUseMenuShortcut(PauseTag));
+
+    UWidgetBase* Cover = F.UI->PushWidget(System, PageClass, Args);
+    TestNotNull(TEXT("An untagged System page can cover the owning page"), Cover);
+    TestFalse(TEXT("The owning shortcut respects a higher layer"), F.UI->CanUseMenuShortcut(PauseTag));
+    F.UI->CloseTopWidget(System);
+    TestTrue(TEXT("Removing the System cover restores the shortcut"), F.UI->CanUseMenuShortcut(PauseTag));
+
+    Child = F.UI->PushWidget(Menu, PageClass, Args);
+    F.UI->RemoveWidget(Menu, Pause);
+    TestEqual(TEXT("Removing a covered owner preserves the child"), F.UI->GetTopWidget(Menu), Child);
+    TestTrue(TEXT("Removing a covered owner releases its claim"), F.UI->CanUseMenuShortcut(MapTag));
+    TestNotNull(TEXT("The map can claim the released slot"), F.UI->PushWidget(Menu, PageClass, Args, true, MapTag));
+    TestTrue(TEXT("Clearing the layer succeeds"), F.UI->CloseAllWidgetsInLayer(Menu));
+    TestNull(TEXT("Clearing the layer releases the new owner"), F.UI->GetMenuAuthorityWidget());
+    TestTrue(TEXT("A new push can claim the slot after clear"), F.UI->CanUseMenuShortcut(PauseTag));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUIControlExclusiveMenuTest, "IronicRPG.UIFramework.WidgetStack.ExclusiveMenu",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FUIControlExclusiveMenuTest::RunTest(const FString&)
+{
+    UIControlInputTests::FFixture F;
+    UClass* RootClass = LoadClass<URPGRootUILayout>(nullptr, TEXT("/Game/WB_RootLayout.WB_RootLayout_C"));
+    if (!TestNotNull(TEXT("Root layout class"), RootClass)) { return false; }
+    FindFProperty<FClassProperty>(F.UI->GetClass(), TEXT("RootLayoutClass"))->SetObjectPropertyValue_InContainer(F.UI, RootClass);
+    F.BeginPlay();
+
+    const FGameplayTag PauseTag = FGameplayTag::RequestGameplayTag(TEXT("Menu.State.PauseMenuOpening"));
+    const FGameplayTag ExclusiveTag = FGameplayTag::RequestGameplayTag(TEXT("Menu.State.MapMenuOpening"));
+    const FGuid RequestId = FGuid::NewGuid();
+    const FGuid OtherRequest = FGuid::NewGuid();
+    const FRPGUIOpenArgs Args;
+    const ERPGUILayer Menu = ERPGUILayer::Menu;
+    UClass* PageClass = UMenuBase::StaticClass();
+
+    TestNotNull(TEXT("An ordinary page owns the Menu stack before the lock"), F.UI->PushWidget(Menu, PageClass, Args, true, PauseTag));
+    TestTrue(TEXT("The request reserves the menu before pushing a page"), F.UI->BeginExclusiveMenu(RequestId, ExclusiveTag));
+    TestEqual(TEXT("Waiting disables input"), F.Controller->GetControlMode(), ERPGControlMode::None);
+    TestFalse(TEXT("A shortcut cannot toggle the older page"), F.UI->CanUseMenuShortcut(PauseTag));
+    TestNull(TEXT("An untagged System push is refused"), F.UI->PushWidget(ERPGUILayer::System, PageClass, Args));
+    TestNull(TEXT("Only the request owner can push"), F.UI->PushExclusiveMenu(OtherRequest, PageClass, Args));
+    TestNull(TEXT("The existing authority must be removed before the owner can push"), F.UI->PushExclusiveMenu(RequestId, PageClass, Args));
+    F.UI->CloseAllMenus();
+
+    UWidgetBase* ExclusivePage = F.UI->PushExclusiveMenu(RequestId, PageClass, Args);
+    if (!TestNotNull(TEXT("The owner can push after cleanup"), ExclusivePage)) { return false; }
+    F.UI->SetExclusiveMenuInputEnabled(RequestId, true);
+    TestEqual(TEXT("The reserved page accepts UI input"), F.Controller->GetControlMode(), ERPGControlMode::UI);
+    TestTrue(TEXT("The pushed page owns the configured authority"), F.UI->HasMenuAuthorityTag(ExclusiveTag));
+    TestNull(TEXT("A direct push using the reserved tag is refused"), F.UI->PushWidget(Menu, PageClass, Args, true, ExclusiveTag));
+
+    F.UI->Cancel();
+    F.UI->RemoveWidget(Menu, ExclusivePage);
+    F.UI->EndExclusiveMenu(OtherRequest, ERPGControlMode::Gameplay);
+    F.Controller->SetControlMode(ERPGControlMode::Gameplay);
+    TestEqual(TEXT("Stale controls cannot close the page"), F.UI->GetTopWidget(Menu), ExclusivePage);
+    TestEqual(TEXT("Unrelated mode requests cannot re-enable gameplay"), F.Controller->GetControlMode(), ERPGControlMode::UI);
+    F.UI->EndExclusiveMenu(RequestId, ERPGControlMode::Gameplay);
+    TestNull(TEXT("Release removes the owner"), F.UI->GetTopWidget(Menu));
+    TestEqual(TEXT("Release restores gameplay control"), F.Controller->GetControlMode(), ERPGControlMode::Gameplay);
+    TestTrue(TEXT("Menu shortcuts can open again"), F.UI->CanUseMenuShortcut(PauseTag));
     return true;
 }
 

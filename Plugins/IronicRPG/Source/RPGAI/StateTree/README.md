@@ -104,6 +104,12 @@ StateTree 必須等角色初始化完成後才能啟動，這也包含動畫預�
 
 搜尋 Task 是唯一呼叫 `PartyCollaborationComponent::GetFollowTarget` 的地方；其更新頻率由 `UpdateInterval` 控制。移動 Task 擁有一個 AITask_MoveTo，並透過移動資源仲裁協調執行權。離開狀態（Exit）或進入 Hold 時，只會取消此 Task 擁有的移動，不會任意取消其他無關的請求。一般重新規劃仍受 `RepathDistance`／`MinRepathInterval` 限制。當新目標遠離隊友、舊路徑進入剩餘長度餘裕時，可用 `NearGoalRepathDistance`（20 cm）／`NearGoalRepathInterval`（0.1 秒）提早更新；餘裕為 AcceptanceRadius + max(60 cm, 速度 × RepathLookAheadTime)，後者預設 0.35 秒。穿越導航連結時暫緩所有重定向。完整的連結穿越、落地、不中斷移動的手感與中斷行為仍需要透過 PIE 驗收。跟隨位置的幾何計算與隊形狀態仍完全由 PartyCollaborationComponent 負責。
 
+## 探索時讓路與通行
+
+隊形建立時，玩家與正式隊友的移動膠囊會雙向互略。交戰、退出 Follow state 及換角收尾期間皆可通行。換角依新主控重新配對，退隊或解除跟隨後待膠囊分離再釋放原配對。探索側步由既有 Find／Move 接線啟用。
+
+靠近玩家時使用 `MovingUpdateInterval` 限制取樣間隔。Find 依玩家移動輸入預測短距走道，優先選同側、可直達的避讓位置。已有交疊時也嘗試安全分離。兩側都無法站立時先停步讓玩家通過，走道清空後回到一般跟隨。Move 在進入 `Avoid` 時立即改目標，持續避讓時沿用 `NearGoalRepathDistance`／`NearGoalRepathInterval` 限制更新頻率。短側步使用 `AvoidanceAcceptanceRadius`，預設 5 cm。
+
 ## 換角後的左右分配
 
 預設兩名 AI 隊友由同一次隊形設定共同分配位置：將「隊友位置－新主控角色位置」投影到新主控角色的水平 Right Vector，較左者分配 Left、較右者分配 Right；即使兩人都站在同一側，也比較相對大小。左右差在 SideSelectionTieThreshold（預設 15 cm）內，以穩定的縱向順序打破平手，較近隊友優先左位。縱向間距仍依距離排序，不因分配左右而換前後順序；超過兩名隊友保留既有左右交替政策。
@@ -128,7 +134,7 @@ FPartyFollowTarget 的 TrajectoryTangent 保持原始移動方向，新增 Traje
 
 ## 導航暫時失敗與自動恢復
 
-`FPartyFollowTarget.Mode` 新增 `RetryNavigation`，表示有效的等待重試命令，`Location` 不可作為移動目的地。元件先嘗試原側移／半側移／中心，再試沿已記錄軌跡前後 60／120 cm 的中心候選，優先往後退讓並保持領隊安全間距。候選使用隊友 NavAgent／Controller Filter，要求投射位移與高度有界且完整路徑可達；不接受 partial path。避讓試原方向與有限的側向替代，解析失敗也進 RetryNavigation。
+`FPartyFollowTarget.Mode` 的 `RetryNavigation` 表示有效的等待重試命令。元件先嘗試原側移／半側移／中心，再試沿已記錄軌跡前後 60／120 cm 的中心候選，優先往後退讓並保持領隊安全間距。候選使用隊友 NavAgent／Controller Filter，要求投射位移與高度有界且完整路徑可達。沒有玩家通行配對時，距離式避讓會試原方向與有限的側向替代，候選都失敗時進入 `RetryNavigation`。
 
 Find 維持 Running 並按取樣間隔重試；Move 不提交 RetryNavigation 的位置。現有有效路徑最多保留 `NavigationGracePeriod`（0.5 秒）；無效路徑立即清除。NavLink segment 中延後清理，穿越完成後重新判定。重新指派領隊／隊形會以來源與 revision 清除舊移動。MoveTo 拒絕或非成功結束後，以至少 0.1 秒、且不小於 MinRepathInterval 的間隔重試，避免每 Tick 建立 UObject。真實 Hold／Exit 仍取消自身請求。
 

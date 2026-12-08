@@ -41,6 +41,9 @@ public class RPGCheatEditor : ModuleRules
                 "InputCore",
                 "UnrealEd",
                 "RPGCore",
+                "CharacterSystem",
+                "GameplayAbilities",
+                "GameplayTags",
             }
 			);
 		

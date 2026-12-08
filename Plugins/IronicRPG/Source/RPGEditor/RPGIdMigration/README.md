@@ -32,6 +32,8 @@ The journal makes interrupted multi-file saves detectable and recoverable. Savin
 
 ## Author workflow
 
+The Claim panel shows the current status and any preview or blockers. Hover **?** beside **Check Current** for Claim, Rename and Migration guidance. Use **Check** on a change draft to inspect references.
+
 1. Open an ordinary Asset, choose **Change Id**, enter the new full Id, then **Check**. A complete referenced change shows the edit/artifact count and **Apply Rename**. An unsupported reference, coverage gap or unwritable artifact keeps Apply disabled.
 2. Choose **Apply Rename** and confirm. The confirmation names old/new Ids, reference/artifact counts, config writes and player-save scope. Packages remain dirty. Choose **Open RPGId Manager** in the Claim panel, or **Tools > RPGId Manager**. Both focus the same dockable tab.
 3. Choose **Save All Migration Packages**. This saves only the operation's packages through UE's saving helper, after confirming they remain writable. The package-selection dialog and checkout step are skipped. Invoke it outside an active editor script.

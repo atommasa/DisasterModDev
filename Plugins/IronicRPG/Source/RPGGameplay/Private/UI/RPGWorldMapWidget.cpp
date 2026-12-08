@@ -9,6 +9,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/Pawn.h"
 #include "InputCoreTypes.h"
+#include "Layout/WidgetPath.h"
 #include "Levels/MapMarkerTypeAsset.h"
 #include "UI/MapMarkerSelectionResolver.h"
 #include "UI/RPGMapPresentationModel.h"
@@ -43,7 +44,7 @@ void URPGWorldMapWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 
     if (bViewTransformDirty)
     {
-        UpdateViewTransform();
+        UpdateViewTransform(MyGeometry);
     }
 }
 
@@ -895,14 +896,29 @@ bool URPGWorldMapWidget::UpdateMarkerWidgetPlacement(
     return true;
 }
 
-void URPGWorldMapWidget::UpdateViewTransform()
+void URPGWorldMapWidget::UpdateViewTransform(const FGeometry& PageGeometry)
 {
     if (!MapContentRoot)
     {
         return;
     }
 
-    FVector2D ViewportSize = MapContentRoot->GetCachedGeometry().GetLocalSize();
+    const TSharedPtr<SWidget> PageWidget = GetCachedWidget();
+    const TSharedPtr<SWidget> ContentWidget = MapContentRoot->GetCachedWidget();
+    if (!PageWidget || !ContentWidget)
+    {
+        return;
+    }
+
+    // The canvas has no cached geometry until its first paint.
+    FWidgetPath ContentPath;
+    ContentPath.Widgets.AddWidget(FArrangedWidget(PageWidget.ToSharedRef(), PageGeometry));
+    if (!ContentPath.ExtendPathTo(FWidgetMatcher(ContentWidget.ToSharedRef())))
+    {
+        return;
+    }
+
+    const FVector2D ViewportSize = ContentPath.Widgets.Last().Geometry.GetLocalSize();
     if (ViewportSize.IsNearlyZero())
     {
         return;

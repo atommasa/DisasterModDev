@@ -1,5 +1,5 @@
 // Copyright Ironic Studio. All Rights Reserved.
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/RPGGameplayAbility.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "Characters/CombatActorValidation.h"

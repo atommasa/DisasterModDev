@@ -6,7 +6,7 @@
 #include "Characters/Components/CharacterAppearanceComponent.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Characters/Components/CombatComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Attributes/RPGAttributeSet.h"
 #include "Characters/Attributes/CombatAttributeSet.h"
 #include "Characters/Attributes/LevelAttributeSet.h"
@@ -746,7 +746,19 @@ void ABaseCharacter::ApplyCharacterData(const UCharacterAsset* Asset, const FCha
 	else
 	{
 		FCharacterSaveData NewData = Asset->GetDefaultData();
-		if (bUseCharacterDataMap) { NewData.Equipment = Data.Equipment; }
+		const FGameplayAttribute ExperienceAttribute = ULevelAttributeSet::GetCurrentExpAttribute();
+		float ExperienceDelta = 0.f;
+		if (bUseCharacterDataMap)
+		{
+			NewData.Equipment = Data.Equipment;
+			NewData.LearnedAbilities = Data.LearnedAbilities;
+			NewData.EquippedAbilities = Data.EquippedAbilities;
+			if (const float* StoredExperience = Data.Attributes.Find(ExperienceAttribute))
+			{
+				const float InitialExperience = NewData.Attributes.FindOrAdd(ExperienceAttribute, GetDefault<ULevelAttributeSet>()->GetCurrentExp());
+				ExperienceDelta = *StoredExperience - InitialExperience;
+			}
+		}
 		NewData.bIsSaveData = true; // Mark as save data
 
 		SetCharacterData(NewData); // Set default data first
@@ -759,6 +771,12 @@ void ABaseCharacter::ApplyCharacterData(const UCharacterAsset* Asset, const FCha
 		else
 		{
 			UE_LOG(LogTemp, Warning, TEXT("[ABaseCharacter::InitCharacterData] No growth table found for character %s"), *GetName());
+		}
+		if (ExperienceDelta != 0.f)
+		{
+			// Preserve experience granted before the character's first spawn, after applying its authored growth.
+			const float InitialExperience = AbilitySystemComponent->GetNumericAttributeBase(ExperienceAttribute);
+			AbilitySystemComponent->SetNumericAttributeBase(ExperienceAttribute, InitialExperience + ExperienceDelta);
 		}
 	}
 	bCharacterDataSetupInProgress = false;
@@ -885,14 +903,14 @@ void ABaseCharacter::SetCharacterData(const FCharacterSaveData& Data)
 			{
 				return;
 			}
-			for (TPair<FGameplayTag, FRPGId> Pair : Data.EquippedAbilities)
+			for (const auto& Pair : Data.EquippedAbilities)
 			{
-				if (!Pair.Key.IsValid() || !Pair.Value.IsValid())
+				const EAbilitySlotResult Result = CharacterOwner->AbilitySystemComponent->TryEquipAbilityById(Pair.Value, Pair.Key);
+				if (Result != EAbilitySlotResult::Success)
 				{
-					continue;
+					UE_LOG(LogTemp, Warning, TEXT("Skipped saved ability slot %s for %s (%s): %s"),
+						*Pair.Key.ToString(), *CharacterOwner->GetId().ToString(), *Pair.Value.ToString(), *UEnum::GetValueAsString(Result));
 				}
-
-				CharacterOwner->AbilitySystemComponent->EquipAbilityById(Pair.Value, Pair.Key);
 			}
 
 			CharacterOwner->PreloadAnimData([WeakThis = WeakCharacter, Generation]()
@@ -912,7 +930,12 @@ void ABaseCharacter::SetCharacterData(const FCharacterSaveData& Data)
 
 TArray<FAbilityData> ABaseCharacter::GetInnateAbilities() const
 {
-	TArray<FAbilityData> Result = CharacterAsset ? CharacterAsset->GetInnateAbilities() : TArray<FAbilityData>();
+	return GetInnateAbilitiesForAsset(CharacterAsset);
+}
+
+TArray<FAbilityData> ABaseCharacter::GetInnateAbilitiesForAsset(const UCharacterAsset* Asset) const
+{
+	TArray<FAbilityData> Result = Asset ? Asset->GetInnateAbilities() : TArray<FAbilityData>();
 	// Preserve serialized Blueprint grants while new authoring lives on the character definition.
 	for (FAbilityData Legacy : DefaultAbilities)
 	{

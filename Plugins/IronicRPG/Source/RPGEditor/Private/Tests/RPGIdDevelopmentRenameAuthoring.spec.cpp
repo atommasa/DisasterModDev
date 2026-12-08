@@ -24,6 +24,7 @@
 #include "UObject/SavePackage.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
+#include "Widgets/IToolTip.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Text/STextBlock.h"
@@ -71,6 +72,17 @@ namespace DevelopmentRenameAuthoring
 		for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
 		{
 			if (auto Found = Draft(Children->GetChildAt(Index))) { return Found; }
+		}
+		return nullptr;
+	}
+
+	TSharedPtr<SWidget> FindWidget(const TSharedRef<SWidget>& Widget, TFunctionRef<bool(const TSharedRef<SWidget>&)> Matches)
+	{
+		if (Matches(Widget)) { return Widget; }
+		FChildren* Children = Widget->GetAllChildren();
+		for (int32 Index = 0; Children && Index < Children->Num(); ++Index)
+		{
+			if (auto Found = FindWidget(Children->GetChildAt(Index), Matches)) { return Found; }
 		}
 		return nullptr;
 	}
@@ -185,6 +197,31 @@ bool FRPGIdDevelopmentRenameWidgetTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Read existing redirect handoff"), FRPGIdReferenceMigrationHandoff::ReadPending(RedirectsBefore, Error));
 	const auto OwnerOnly = FRPGIdClaimEditor::Preview({{Fixture.Owner.Get()}, Fixture.Old, Fixture.New});
 	TestEqual(TEXT("Owner-only writer still refuses referenced changes"), OwnerOnly.Code, ERPGIdClaimResult::ReferencesUnsupported);
+	{
+		const TSharedRef<SRPGIdClaimEditor> Presentation = SNew(SRPGIdClaimEditor).Owners({Fixture.Owner.Get()});
+		const auto HasInlineText = [&Presentation](const TCHAR* Text)
+		{
+			return FindWidget(Presentation, [Text](const TSharedRef<SWidget>& Child)
+			{
+				return Child->GetType() == TEXT("STextBlock") && StaticCastSharedRef<STextBlock>(Child)->GetText().ToString().Contains(Text);
+			}).IsValid();
+		};
+		const auto Help = FindWidget(Presentation, [](const TSharedRef<SWidget>& Child) { return Child->GetTag() == TEXT("RPGIdClaimHelp"); });
+		const TSharedPtr<IToolTip> HelpTip = Help ? Help->GetToolTip() : nullptr;
+		TestTrue(TEXT("The compact status preserves the ownership audit result"), HasInlineText(TEXT("No owner collision.")));
+		TestFalse(TEXT("Claim workflow guidance is not rendered inline"), HasInlineText(TEXT("Apply Migration")));
+		const FString HelpText = HelpTip ? Label(HelpTip->GetContentWidget()) : FString();
+		TestTrue(TEXT("The help tooltip explains rename and migration"),
+			HelpText.Contains(TEXT("Apply Rename")) && HelpText.Contains(TEXT("Apply Migration")));
+		const auto Change = Button(Presentation, TEXT("Change Id"));
+		const auto Input = Draft(Presentation);
+		if (!TestTrue(TEXT("The Claim panel can show a draft"), Change && Input)) { return false; }
+		Change->SimulateClick();
+		Input->SetText(FText::FromName(Fixture.New.Id));
+		Presentation->SlatePrepass();
+		TestTrue(TEXT("The draft shows a short next action"), HasInlineText(TEXT("Draft changed. Run Check.")));
+		TestTrue(TEXT("Help remains available while editing"), HelpTip && !HelpTip->IsEmpty());
+	}
 	TSharedRef<SRPGIdClaimEditor> Widget = SNew(SRPGIdClaimEditor).Owners({Fixture.Owner.Get()});
 	auto Change = Button(Widget, TEXT("Change Id"));
 	if (!TestTrue(TEXT("Change entry is enabled"), Change.IsValid() && Change->IsEnabled())) { return false; }

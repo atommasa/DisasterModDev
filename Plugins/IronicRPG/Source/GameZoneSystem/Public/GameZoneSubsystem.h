@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Characters/EnemyEncounter.h"
 #include "Subsystems/RPGGameInstanceSubsystem.h"
 #include "Templates/PimplPtr.h"
 
@@ -20,6 +21,7 @@
 #include "GameZoneSubsystem.generated.h"
 
 class UGameZonePointComponent;
+class ULevelStreaming;
 class APlayerController;
 class APawn;
 class FGameZoneMarkerRegistry;
@@ -49,6 +51,10 @@ struct GAMEZONESYSTEM_API FGameZoneArrival
 
 	UPROPERTY(BlueprintReadOnly, Category="Game Zone")
 	EGameZoneArrivalReason Reason = EGameZoneArrivalReason::Travel;
+
+	// The provider request that must have completed before publishing a saved arrival.
+	UPROPERTY(Transient)
+	uint32 SaveLoadRequestId = 0;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnGameZoneArrivalReady, const FGameZoneArrival&, Arrival, APlayerController*, PlayerController);
@@ -68,7 +74,8 @@ DECLARE_MULTICAST_DELEGATE(FOnStartGameInstantly);
 UCLASS(Blueprintable)
 class GAMEZONESYSTEM_API UGameZoneSubsystem : public URPGGameInstanceSubsystem,
 	public ISaveable,
-	public IGameZonePointRegistryProvider
+	public IGameZonePointRegistryProvider,
+	public IEnemyEncounterProvider
 {
 	GENERATED_BODY()
 
@@ -105,6 +112,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RPG|GameZone")
 	void UpdateCurrentContext();
 
+	UFUNCTION(BlueprintPure, Category="RPG|GameZone|Enemy Encounter")
+	bool IsEncounterCleared(const FEnemyEncounterKey& Key) const;
+
+	virtual bool IsEnemyEncounterCleared(const UWorld& World, const FEnemyEncounterKey& Key) const override;
+	virtual bool ClearEnemyEncounter(UWorld& World, const FEnemyEncounterKey& Key, bool bRetireLiveMembers) override;
+
 	// Only used for loading the player start point when loading a game, it will find the player start point based on the current context and return its transform
 	UFUNCTION(BlueprintCallable, Category = "RPG|GameZone")
 	FTransform ResolveEntryTransform() const;
@@ -115,7 +128,8 @@ public:
 
 private:
 	TRPGCoroutine<> BeginZoneTravel(FGameZoneContext NewContext, TDelegate<void()> Completion,
-		EGameZoneArrivalReason Reason = EGameZoneArrivalReason::Travel, uint32 SaveRequestId = 0);
+		EGameZoneArrivalReason Reason = EGameZoneArrivalReason::Travel, uint32 SaveRequestId = 0,
+		TOptional<TSet<FEnemyEncounterKey>> EncounterLoad = {});
 	TRPGCoroutine<> CompleteZoneTravel();
 	void WatchArrivalReadiness();
 	void StopWatchingArrival();
@@ -135,6 +149,11 @@ private:
 	void FailZoneTravel(const FString& Reason);
 
 	bool ResolveZoneMap(const FRPGId& ZoneId, FString& OutMapPackageName) const;
+	bool UsesPendingEncounterLoad(const UWorld* World) const;
+	const TSet<FEnemyEncounterKey>& GetClearedEncounters(const UWorld* World) const;
+	void SuppressClearedPlacedEnemies(UWorld* World, ULevel* Level);
+	void SuppressClearedStreamingEnemies(UWorld* World, const ULevelStreaming* Streaming, ULevel* Level);
+	void RetireEncounterActors(UWorld& World, const FEnemyEncounterKey& Key);
 
 private:
 	FGameZoneArrival PendingArrival;
@@ -146,6 +165,9 @@ private:
 	uint32 ArrivalSaveRequestId = 0;
 	FSimpleDelegate ReleaseArrivalPresentation;
 	bool bCompletingTravel = false;
+	TSet<FEnemyEncounterKey> ClearedEnemyEncounters;
+	TOptional<TSet<FEnemyEncounterKey>> PendingEncounterLoad;
+	TWeakObjectPtr<UWorld> EncounterLoadSource;
 
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FGameZoneArrivalReadinessTest;

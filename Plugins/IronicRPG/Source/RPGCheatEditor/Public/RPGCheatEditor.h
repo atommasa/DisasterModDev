@@ -5,12 +5,14 @@
 #include "CoreMinimal.h"
 #include "Modules/ModuleManager.h"
 
+struct IConsoleCommand;
+
 class FRPGCheatEditorModule : public IModuleInterface
 {
 public:
-
-	/** IModuleInterface implementation */
 	virtual void StartupModule() override;
 	virtual void ShutdownModule() override;
 
+private:
+	TArray<IConsoleCommand*> CharacterCommands;
 };

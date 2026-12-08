@@ -42,15 +42,17 @@ Automation：IronicRPG.Inventory、IronicRPG.Equipment。人工 BP／PIE：編�
 
 ## 裝備作者設定
 
-1. 在 Project Settings → Ironic → Equipment 的 Slot Types 集中登錄槽位 Tag 與顯示名稱，例如 Equipment.Slot.MainHand → 主手、Equipment.Slot.Body → 身體。槽位類型只在此登錄；Tag 是穩定引用，名稱可單獨調整。
+1. 在 Project Settings → Ironic → Equipment 的 Slot Types 集中登錄槽位 Tag 與顯示名稱，例如 `Equipment.Slot.MainWeapon`。Tag 是穩定引用，顯示名稱可單獨調整。
 2. CharacterAsset 的 Equipment 依 Settings 自動列出所有 Slot；勾選角色支援的位置後設定 Socket Name、Visual Transform 及 Default Equipment。Socket 空白掛角色主 SkeletalMesh 根部；具名 Socket 必須存在。角色不能自行新增槽位類型，未勾選的位置不可裝備。
-3. ItemAsset 加入 Item Equippable Fragment，以 Allowed Slots 勾選 Settings 已登錄的位置；採 Tag 精確匹配，不以父 Tag 自動允許所有子槽。其他 GameplayTag 欄位保留原有編輯方式。
+3. ItemAsset 加入 Item Equippable Fragment。用 Allowed Slots 勾選物品支援的槽位，並用 Equipment Tags 標示武器類型或特性。Allowed Slots 採精確匹配。
 4. 需要模型時加入 Item World Visual Fragment 並設定 Static Mesh；無模型的裝備仍可占用槽位。屬性加成使用 Item Attributes Fragment，見下節；尚不支援 SkeletalMesh 裝備、換材質、裝備授予技能或將個體裝入裝備槽。
 5. 新角色預設裝備只在 CharacterAsset 各 Slot 的 Default Equipment 設定。角色 Blueprint 可選裝 EquipmentComponent；無 Component 仍能保存配置與占用庫存，不會自動補上 Component。
 
 Details 開啟時不新增角色資料；勾選、預設裝備及物品允許槽位支援 Undo／Redo。角色取消槽位支援會一起清除該角色資產的預設配置，不改既有玩家存檔。多角色同時選取時請分別編輯裝備配置。
 
-Slot Types 的設定提示放在 Equipment 分類的 tooltip。Default Equipment 依原有 IdType="Item" metadata 限定 Item 類型，並只接受 UItemAsset／其衍生資產；一般選取、鍵盤選取、貼上及使用目前選取均套用過濾。
+在已啟用的角色槽位設定 **Required Item Tags** 及 **Tag Match Mode**。Any 需要命中任一 Tag，All 需要命中每一項且為預設值。空條件只比對槽位。物品的子 Tag 可滿足較廣的父 Tag 條件。武器類型與特性可在 **Project Settings → Gameplay Tags** 登錄為 `Equipment.Compatibility` 的子 Tag。
+
+Default Equipment 選取時驗證該物品為符合槽位條件的 Counted ItemAsset。改動槽位條件後可用 Character Asset 的 Data Validation 再查核現有預設裝備。
 
 若 Settings 移除仍被引用的 Slot，角色顯示 Unregistered 列、物品保留該選擇供取消；驗證及 Runtime 拒絕不合法引用，不自動刪除資產或存檔資料。可恢復登錄或明確清除舊配置；已有 Slot Tag 不應任意改名。第一版已作者設定的 Slot 也須先在 Settings 登錄，原資產與保存格式未改。
 
@@ -73,6 +75,8 @@ FCharacterSaveData.Equipment 保存 Slot Tag → Item RPGId，由 CharacterSaveM
 只有新 CharacterAsset.GetDefaultData 建立 bPendingInitialGrant；全部配置及數量通過驗證後，一次提交授予並清除標記。準備前保存會保留該待授予狀態。舊檔缺 Equipment 時保持空白，不依現在的預設補發；玩家卸空後重載也保持空白。
 
 引用失效、槽位不合法或持有數不足時，OnEquipmentPrepared 回 Failed／Diagnostic，封鎖一般庫存操作，保留原資料，避免靜默刪裝備或憑空補物品。已完成初始授予的非法配置可用 UnequipItem 移除引用後重新驗證。具名 Socket 若只有離線角色尚無 Actor 可驗，會在 Component 準備時回報失敗。
+
+讀取舊存檔時依目前資產條件驗證，錯配診斷包含角色、槽位和物品 ID。替正式角色啟用條件前，先為相容物品補 Tag 並驗證預設裝備及既有配置。
 
 ## 裝備屬性加成
 

@@ -30,8 +30,7 @@ private:
 private:
 	void CostomizeEntryIdSection(IDetailChildrenBuilder& ChildBuilder, TSharedRef<IPropertyHandle> ChildHandle);
 
-	TSharedPtr<SWidget> GenerateMaxValueButton(const FGameplayAttribute& Attribute);
-	TSharedPtr<SWidget> GenerateAttributeEntryBox(const FGameplayAttribute& Attribute);
+	TSharedRef<SWidget> GenerateAttributeEntryBox(const FGameplayAttribute& Attribute, const TSet<FGameplayAttribute>& SaveableAttributes);
 
 	TSharedPtr<IPropertyHandle> Handler = nullptr;
 };

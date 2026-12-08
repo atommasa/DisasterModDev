@@ -7,6 +7,7 @@
 #include "Camera/CameraTypes.h"
 #include "TimerManager.h"
 #include "Containers/Ticker.h"
+#include "Controllers/PlayerActionPolicy.h"
 #include "UObject/StrongObjectPtr.h"
 #include "Narrative/NarrativePlaybackTypes.h"
 #include "Narrative/DialogueStartContext.h"
@@ -59,7 +60,7 @@ enum class ENarrativeUIResult : uint8;
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FNarrativeInteractionChanged, EDialogueInteractionMode, Mode);
 
 UCLASS(ClassGroup = NarrativeSystem, hidecategories=(Object, LOD, Lighting, Transform, Sockets, TextureStreaming), editinlinenew, meta=(BlueprintSpawnableComponent))
-class NARRATIVESYSTEMRUNTIME_API UNarrativeSystemComponent : public UActorComponent
+class NARRATIVESYSTEMRUNTIME_API UNarrativeSystemComponent : public UActorComponent, public IPlayerDialogueState
 {
 	GENERATED_BODY()
 	friend class UNarrativeSequenceCallbacks;
@@ -132,6 +133,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Narrative")
 	bool IsDialogueActive() const { return State != ENarrativePlaybackState::Idle; }
+	virtual bool IsPlayerDialogueActive() const override { return IsDialogueActive(); }
 
 	UFUNCTION(BlueprintPure, Category="Narrative")
 	UDialogue* GetActiveDialogue() const { return ActiveDialogue; }

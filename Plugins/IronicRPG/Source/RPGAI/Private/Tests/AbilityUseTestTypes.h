@@ -3,7 +3,7 @@
 #include "Abilities/RPGGameplayAbility.h"
 #include "Characters/BaseCharacter.h"
 #include "Controllers/RPGAIController.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "AbilityUseTestTypes.generated.h"
 
 UCLASS()

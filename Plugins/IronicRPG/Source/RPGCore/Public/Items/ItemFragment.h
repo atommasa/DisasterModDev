@@ -92,6 +92,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Equipment", meta=(Categories="Equipment.Slot", EquipmentSlotReference))
 	FGameplayTagContainer AllowedSlots;
 
+	// Item types and traits used by the wearer's slot requirements.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Equipment", meta=(Categories="Equipment.Compatibility"))
+	FGameplayTagContainer EquipmentTags;
+
 };
 
 USTRUCT(BlueprintType)

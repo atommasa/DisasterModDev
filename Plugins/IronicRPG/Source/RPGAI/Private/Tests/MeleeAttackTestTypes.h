@@ -1,6 +1,6 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #pragma once
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/GameplayAbility.h"
 #include "Abilities/AbilityAsset.h"
 #include "MeleeAttackTestTypes.generated.h"

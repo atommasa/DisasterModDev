@@ -16,6 +16,7 @@ EStateTreeRunStatus FStateTreeFindFollowLocationTask::EnterState(
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
 	APawn* Pawn = IsValid(Data.AIController) ? Data.AIController->GetPawn() : nullptr;
 	Data.FollowComponent = Pawn ? Pawn->FindComponentByClass<UPartyCollaborationComponent>() : nullptr;
+	if (Data.FollowComponent) { Data.FollowComponent->SetStateTreeFollowActive(true); }
 	Data.TimeUntilUpdate = 0.0f;
 	Data.Target = {};
 	return UpdateTarget(Data);
@@ -24,7 +25,8 @@ EStateTreeRunStatus FStateTreeFindFollowLocationTask::EnterState(
 EStateTreeRunStatus FStateTreeFindFollowLocationTask::Tick(FStateTreeExecutionContext& Context, float DeltaTime) const
 {
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
-	if (IsValid(Data.FollowComponent) && (Data.FollowComponent->IsFollowLeaderMoving() || Data.Target.Mode == EPartyFollowTargetMode::RetryNavigation))
+	if (IsValid(Data.FollowComponent) && (Data.FollowComponent->IsFollowLeaderMoving() || Data.FollowComponent->IsNearFollowPlayer() ||
+		Data.Target.Mode == EPartyFollowTargetMode::RetryNavigation))
 	{
 		Data.TimeUntilUpdate = FMath::Min(Data.TimeUntilUpdate, FMath::Max(0.01f, Data.MovingUpdateInterval));
 	}
@@ -38,6 +40,7 @@ EStateTreeRunStatus FStateTreeFindFollowLocationTask::UpdateTarget(FInstanceData
 	APawn* Pawn = IsValid(Data.AIController) ? Data.AIController->GetPawn() : nullptr;
 	if (!Pawn || !IsValid(Data.FollowComponent) || Data.FollowComponent->GetOwner() != Pawn)
 	{
+		if (IsValid(Data.FollowComponent)) { Data.FollowComponent->SetStateTreeFollowActive(false); }
 		Data.Target = {};
 		return EStateTreeRunStatus::Failed;
 	}
@@ -48,10 +51,12 @@ EStateTreeRunStatus FStateTreeFindFollowLocationTask::UpdateTarget(FInstanceData
 	}
 	if (!Data.FollowComponent->GetFollowTarget(Data.Target) || !Data.Target.bIsValid || Data.Target.Location.ContainsNaN())
 	{
+		Data.FollowComponent->SetStateTreeFollowActive(false);
 		Data.Target = {};
 		return EStateTreeRunStatus::Failed;
 	}
-	if (Data.FollowComponent->IsFollowLeaderMoving() || Data.Target.Mode == EPartyFollowTargetMode::RetryNavigation)
+	if (Data.FollowComponent->IsFollowLeaderMoving() || Data.FollowComponent->IsNearFollowPlayer() ||
+		Data.Target.Mode == EPartyFollowTargetMode::RetryNavigation)
 	{
 		Data.TimeUntilUpdate = FMath::Min(Data.TimeUntilUpdate, FMath::Max(0.01f, Data.MovingUpdateInterval));
 	}
@@ -61,6 +66,7 @@ EStateTreeRunStatus FStateTreeFindFollowLocationTask::UpdateTarget(FInstanceData
 void FStateTreeFindFollowLocationTask::ExitState(FStateTreeExecutionContext& Context, const FStateTreeTransitionResult& Transition) const
 {
 	FInstanceDataType& Data = Context.GetInstanceData(*this);
+	if (IsValid(Data.FollowComponent)) { Data.FollowComponent->SetStateTreeFollowActive(false); }
 	Data.FollowComponent = nullptr;
 	Data.Target = {};
 }

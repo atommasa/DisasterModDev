@@ -4,7 +4,7 @@
 #include "AbilitySystemComponent.h"
 #include "Characters/BaseCharacter.h"
 #include "Characters/CombatSignalSubsystem.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Components/CombatComponent.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Engine/World.h"

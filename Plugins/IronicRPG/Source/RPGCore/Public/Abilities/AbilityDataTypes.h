@@ -126,6 +126,21 @@ enum class EEffectRelationType : uint8
 	Num UMETA(Hidden)
 };
 
+UENUM(BlueprintType)
+enum class EAbilitySlotResult : uint8
+{
+	Success,
+	InvalidSlot,
+	CharacterUnavailable,
+	MissingCharacterData,
+	AbilityNotLearned,
+	MissingAbilityAsset,
+	NotEquippable,
+	CharacterNotAllowed,
+	NotAuthority,
+	StateChanged
+};
+
 /**
  * Struct to define an ability by its Id and level.
  */

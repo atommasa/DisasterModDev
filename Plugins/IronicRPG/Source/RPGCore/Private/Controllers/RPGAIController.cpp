@@ -6,9 +6,10 @@
 #include "AISystem.h"
 
 #include "AbilitySystemComponent.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/BaseCharacter.h"
 #include "Characters/Components/CombatComponent.h"
+#include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Components/StateTreeAIComponent.h"
 #include "Components/StateTreeAIComponentSchema.h"
 #include "NativeGameplayTags.h"
@@ -215,6 +216,8 @@ bool ARPGAIController::StartCharacterStateTree()
 	{
 		return false;
 	}
+	const auto* Movement = Cast<URPGCharacterMovementComponent>(ControlledCharacter->GetCharacterMovement());
+	if (Movement && Movement->HasPartySwitchMovement()) { return false; }
 	if (StateTreeComponent->GetStateTreeRunStatus() == EStateTreeRunStatus::Running)
 	{
 		return true;
@@ -260,6 +263,8 @@ bool ARPGAIController::StartLoadedCharacterStateTree(uint32 Generation, const UC
 	if (Generation != StateTreeLoadGeneration || !HasAuthority() || !HasActorBegunPlay()
 		|| !ControlledCharacter || ControlledCharacter != GetPawn() || !ControlledCharacter->IsCharacterDataInitialized()
 		|| !ExpectedAsset || ExpectedAsset != ControlledCharacter->GetCharacterAsset()) { return false; }
+	const auto* Movement = Cast<URPGCharacterMovementComponent>(ControlledCharacter->GetCharacterMovement());
+	if (Movement && Movement->HasPartySwitchMovement()) { return false; }
 	FStateTreeReference Root;
 	FStateTreeReferenceOverrides Overrides;
 	FString Error;

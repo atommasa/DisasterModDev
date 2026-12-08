@@ -14,6 +14,24 @@ public:
 	virtual TSharedPtr<SGraphPin> CreatePin(UEdGraphPin* InPin) const override;
 };
 
+class SRPGAsyncAssetClassGraphPin : public SGraphPin
+{
+public:
+	SLATE_BEGIN_ARGS(SRPGAsyncAssetClassGraphPin) {}
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj);
+	static TArray<UClass*> GetAssetClassChoices();
+
+protected:
+	virtual TSharedRef<SWidget> GetDefaultValueWidget() override;
+
+private:
+	TSharedRef<SWidget> BuildClassMenu();
+	FText GetSelectedClassLabel() const;
+	void SelectClass(TWeakObjectPtr<UClass> Class);
+};
+
 class SRPGIdGraphPin : public SGraphPin
 {
 public:

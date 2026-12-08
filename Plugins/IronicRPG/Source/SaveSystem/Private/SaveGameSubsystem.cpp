@@ -2,8 +2,10 @@
 
 
 #include "SaveGameSubsystem.h"
+#include "Controllers/PlayerActionPolicy.h"
 
 #include "Assets/RPGReleaseManifest.h"
+#include "GameFramework/GameModeBase.h"
 #include "Kismet/GameplayStatics.h"
 #include "SaveGame/RPGSaveGameMigration.h"
 #include "SaveGame/RPGSaveGameMetadata.h"
@@ -23,6 +25,7 @@ void USaveGameSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 void USaveGameSubsystem::Deinitialize()
 {
 	++SlotReadRequestId;
+	bReadingSlot = false;
 	ClearLoadTracking();
 	SaveExtensions.Reset();
 	Super::Deinitialize();
@@ -124,23 +127,31 @@ FInstancedStruct USaveGameSubsystem::GetSaveExtension(FName ExtensionId) const
 
 void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
 {
+	SaveGameToSlot(SlotName, bAsync);
+}
+
+bool USaveGameSubsystem::SaveGameToSlot(const FString& SlotName, bool bAsync)
+{
+	const auto* Policy = Cast<IPlayerActionPolicy>(UGameplayStatics::GetGameMode(this));
+	if (Policy && !Policy->AllowsGameSaveWrites()) { return false; }
+
 	if (SlotName.IsEmpty())
 	{
 		UE_LOG(LogSaveSystem, Warning, TEXT("SaveGame called with an empty SlotName!"));
-		return;
+		return false;
 	}
 
 	if (!IsSlotNameValid(SlotName))
 	{
 		UE_LOG(LogSaveSystem, Warning, TEXT("SaveGame called with an invalid SlotName: %s"), *SlotName);
-		return;
+		return false;
 	}
 
 	URPGSaveGame* SaveGameInstance = Cast<URPGSaveGame>(UGameplayStatics::CreateSaveGameObject(SaveGameClass));
 	if (!SaveGameInstance)
 	{
 		UE_LOG(LogSaveSystem, Error, TEXT("Failed to create save game instance!"));
-		return;
+		return false;
 	}
 	FRPGReleaseMigrationCatalog ReleaseCatalog;
 	const FRPGReleaseMigrationCatalogResult CatalogResult = FRPGReleaseMigrationCatalogReader::ReadCurrent(ReleaseCatalog);
@@ -148,7 +159,7 @@ void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
 	{
 		UE_LOG(LogSaveSystem, Error, TEXT("Save refused because the RPG release migration catalog is invalid: %s"),
 			*CatalogResult.Diagnostic);
-		return;
+		return false;
 	}
 	SaveGameInstance->SaveDataVersion = ReleaseCatalog.CurrentVersion;
 
@@ -189,15 +200,20 @@ void USaveGameSubsystem::SaveGame(const FString& SlotName, bool bAsync)
 
 	if (bAsync)
 	{
+		++PendingWrites;
 		FAsyncSaveGameToSlotDelegate SaveDelegate;
-		SaveDelegate.BindUObject(this, &USaveGameSubsystem::OnGameSaved);
+		SaveDelegate.BindWeakLambda(this, [this](const FString& SavedSlot, int32 UserIndex, bool bSuccess)
+		{
+			OnGameSaved(SavedSlot, UserIndex, bSuccess);
+			--PendingWrites;
+		});
 		UGameplayStatics::AsyncSaveGameToSlot(SaveGameInstance, SlotName, 0, SaveDelegate);
+		return true;
 	}
-	else
-	{
-		bool bSuccess = UGameplayStatics::SaveGameToSlot(SaveGameInstance, SlotName, 0);
-		OnGameSaved(SlotName, 0, bSuccess);
-	}
+
+	const bool bSuccess = UGameplayStatics::SaveGameToSlot(SaveGameInstance, SlotName, 0);
+	OnGameSaved(SlotName, 0, bSuccess);
+	return bSuccess;
 }
 
 void USaveGameSubsystem::LoadGame(const FString& SlotName, bool bAsync)
@@ -205,6 +221,7 @@ void USaveGameSubsystem::LoadGame(const FString& SlotName, bool bAsync)
 	ClearLoadTracking();
 	++ActiveLoadRequestId;
 	const uint32 ReadRequestId = ++SlotReadRequestId;
+	bReadingSlot = true;
 	if (SlotName.IsEmpty())
 	{
 		UE_LOG(LogSaveSystem, Warning, TEXT("LoadGame called with an empty SlotName! This will be treated as a new game."));
@@ -215,25 +232,47 @@ void USaveGameSubsystem::LoadGame(const FString& SlotName, bool bAsync)
 		FAsyncLoadGameFromSlotDelegate LoadDelegate;
 		LoadDelegate.BindWeakLambda(this, [this, ReadRequestId](const FString& LoadedSlot, int32 UserIndex, USaveGame* SaveGame)
 		{
-			if (ReadRequestId == SlotReadRequestId) { OnGameLoaded(LoadedSlot, UserIndex, SaveGame); }
+			if (ReadRequestId != SlotReadRequestId) { return; }
+			bReadingSlot = false;
+			OnGameLoaded(LoadedSlot, UserIndex, SaveGame);
 		});
 		UGameplayStatics::AsyncLoadGameFromSlot(SlotName, 0, LoadDelegate);
 	}
 	else
 	{
 		USaveGame* LoadedGame = SlotName.IsEmpty() ? nullptr : UGameplayStatics::LoadGameFromSlot(SlotName, 0);
+		bReadingSlot = false;
 		OnGameLoaded(SlotName, 0, LoadedGame);
 	}
 }
 
 void USaveGameSubsystem::SaveGameByIndex(int32 SlotIndex, bool bAsync)
 {
+	if (APlayerController* Player = UGameplayStatics::GetPlayerController(this, 0); Player && SlotIndex > 0)
+	{
+		const auto Access = UPlayerActionLibrary::GetPlayerActionAvailability(Player, RPGPlayerActions::SaveGame);
+		if (!Access.bAllowed)
+		{
+			UE_LOG(LogSaveSystem, Display, TEXT("Manual save request denied: %s"), *Access.Reason.ToString());
+			return;
+		}
+	}
 	SaveGame(GetValidSlotName(SlotIndex), bAsync);
 }
 
 void USaveGameSubsystem::LoadGameByIndex(int32 SlotIndex, bool bAsync)
 {
-	LoadGame(GetValidSlotName(SlotIndex), bAsync);
+	if (APlayerController* Player = UGameplayStatics::GetPlayerController(this, 0))
+	{
+		const auto Access = UPlayerActionLibrary::GetPlayerActionAvailability(Player, RPGPlayerActions::LoadGame);
+		if (!Access.bAllowed)
+		{
+			UE_LOG(LogSaveSystem, Display, TEXT("In-game load request denied: %s"), *Access.Reason.ToString());
+			return;
+		}
+	}
+	const FString SlotName = GetValidSlotName(SlotIndex);
+	if (!SlotName.IsEmpty()) { LoadGame(SlotName, bAsync); }
 }
 
 void USaveGameSubsystem::DeleteSave(const FString& SlotName)
@@ -366,6 +405,29 @@ FString USaveGameSubsystem::GetLastestSaveSlotName() const
 	return FString();
 }
 
+FString USaveGameSubsystem::FindLatestExistingSaveSlot() const
+{
+	const USaveSystemSettings* Settings = GetDefault<USaveSystemSettings>();
+	FString LatestSlot;
+	FDateTime LatestTime = FDateTime::MinValue();
+
+	for (int32 SlotIndex = 0; SlotIndex <= Settings->MaxSaveSlots; ++SlotIndex)
+	{
+		const FString SlotName = GetValidSlotName(SlotIndex);
+		if (SlotName.IsEmpty() || !UGameplayStatics::DoesSaveGameExist(SlotName, 0)) { continue; }
+
+		const FInstancedStruct Data = GetSaveMetaData(SlotName);
+		const FRPGSaveGameMetadata* Metadata = Data.GetPtr<FRPGSaveGameMetadata>();
+		const FDateTime SaveTime = Metadata && !Metadata->bIsClear ? Metadata->SaveTime : FDateTime::MinValue();
+		if (LatestSlot.IsEmpty() || SaveTime > LatestTime)
+		{
+			LatestSlot = SlotName;
+			LatestTime = SaveTime;
+		}
+	}
+	return LatestSlot;
+}
+
 TArray<FInstancedStruct> USaveGameSubsystem::GetSaveSlotsMetaData() const
 {
 	const USaveSystemSettings* Settings = GetDefault<USaveSystemSettings>();
@@ -392,19 +454,7 @@ TArray<FInstancedStruct> USaveGameSubsystem::GetSaveSlotsMetaData() const
 
 FInstancedStruct USaveGameSubsystem::GetAutoSaveSlotMetaData() const
 {
-	const USaveSystemSettings* Settings = GetDefault<USaveSystemSettings>();
-	if (!Settings)
-	{
-		return {};
-	}
-
-	FInstancedStruct MetaData;
-	const FString& Prefix = Settings->SaveSlotPrefix;
-	const FString& SlotName = FString::Printf(TEXT("%s%s"), *Prefix, *Settings->SaveSlotPrefix);
-
-	MetaData = MetaDataSaveGame->MetaData.FindRef(SlotName);
-
-	return MetaData;
+	return GetSaveMetaData(GetValidSlotName(0));
 }
 
 void USaveGameSubsystem::OnGameSaved(const FString& SlotName, const int32 UserIndex, bool bWasSuccessful)
@@ -603,5 +653,5 @@ void USaveGameSubsystem::UpdatePlayTimeBySlot(const FString& SlotName)
 
 FInstancedStruct USaveGameSubsystem::GetSaveMetaData(const FString& SlotName) const
 {
-	return MetaDataSaveGame->MetaData.FindRef(SlotName);
+	return MetaDataSaveGame ? MetaDataSaveGame->MetaData.FindRef(SlotName) : FInstancedStruct();
 }

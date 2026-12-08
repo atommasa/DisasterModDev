@@ -34,6 +34,10 @@ struct RPGAI_API FStateTreePartyFollowInstanceData
 	UPROPERTY(EditAnywhere, Category = Parameter, meta=(ClampMin = "1.0"))
 	float AcceptanceRadius = 30.0f;
 
+	/** Keeps a short sidestep from completing before the follower has cleared the player. */
+	UPROPERTY(EditAnywhere, Category = Parameter, meta=(ClampMin="1.0", Units="cm"))
+	float AvoidanceAcceptanceRadius = 5.0f;
+
 	UPROPERTY(EditAnywhere, Category = Parameter, meta=(ClampMin = "1.0"))
 	float RepathDistance = 120.0f;
 
@@ -65,6 +69,7 @@ struct RPGAI_API FStateTreePartyFollowInstanceData
 	float TimeWithoutNavigation = 0.0f;
 	float TimeUntilMoveRetry = 0.0f;
 	uint32 TargetConfigurationRevision = 0;
+	EPartyFollowTargetMode LastRequestedMode = EPartyFollowTargetMode::Hold;
 	bool bWasAtFollowLocation = false;
 };
 

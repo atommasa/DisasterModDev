@@ -26,6 +26,11 @@ public:
 	virtual void InitializeComponent() override;
 	virtual void BeginPlay() override;
 	virtual void UpdateControlledCharacter();
+	virtual void EnableAllInputs() override;
+	virtual void DisableAllInputs() override;
+
+	bool TrySuppressGameplayInput(UObject* Source, FGuid RequestId);
+	void ReleaseGameplayInputSuppression(const UObject* Source, FGuid RequestId);
 
 	// Reads evaluated action input independently of movement locks and Blueprint Move overrides.
 	FVector GetMoveIntentDirection(float DeadZone) const;
@@ -96,4 +101,8 @@ protected:
 	UFUNCTION()
 	void OnControlledCharacterChanged(const ABaseCharacter* NewCharacter, const ABaseCharacter* OldCharacter);
 
+private:
+	TWeakObjectPtr<UObject> GameplayInputSuppressionSource;
+	FGuid GameplayInputSuppressionId;
+	bool bRestoreGameplayInput = false;
 };

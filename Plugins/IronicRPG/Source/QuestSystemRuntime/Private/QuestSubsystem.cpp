@@ -12,6 +12,8 @@
 #include "TimerManager.h"
 #include "Misc/ScopeExit.h"
 
+DEFINE_LOG_CATEGORY_STATIC(LogQuestRewards, Log, All);
+
 void UQuestSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
@@ -26,6 +28,7 @@ void UQuestSubsystem::Deinitialize()
 	FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
 	FWorldDelegates::OnWorldTickStart.Remove(WorldTickHandle);
 	CancelAll(EQuestEndReason::Shutdown);
+	QuestJournalChanged.Clear();
 	OnQuestAccepted.Clear(); OnQuestGroupChanged.Clear(); OnQuestObjectiveChanged.Clear(); OnQuestEnded.Clear();
 	Super::Deinitialize();
 }
@@ -62,6 +65,7 @@ UQuestInstance* UQuestSubsystem::AcceptLoadedQuestClass(TSubclassOf<UQuest> Ques
 	ActiveInstances.Add(Quest.Get());
 	OnQuestAccepted.Broadcast(Quest.Get());
 	Quest->Start();
+	if (Quest->GetQuestStatus() == EQuestStatus::Active) { QuestJournalChanged.Broadcast(); }
 	return Quest.Get();
 }
 
@@ -96,12 +100,52 @@ TArray<UQuestInstance*> UQuestSubsystem::GetActiveQuests() const
 
 void UQuestSubsystem::CommitFinished(UQuestInstance* Quest)
 {
+	if (!ActiveInstances.Contains(Quest)) { return; }
+	if (Quest->GetQuestStatus() == EQuestStatus::Succeeded && !Quest->RetireEncountersOnSuccess.IsEmpty())
+	{
+		UWorld* World = Quest->ExecutionWorld.Get();
+		auto* Encounters = IEnemyEncounterProvider::Find(World);
+		for (const FEnemyEncounterKey& Key : Quest->RetireEncountersOnSuccess)
+		{
+			if (!Encounters || !Encounters->ClearEnemyEncounter(*World, Key, true))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("Quest %s could not retire Enemy Encounter %s in %s."), *Quest->GetQuestId().ToString(),
+					*Key.EncounterId.ToString(), *Key.ZoneId.ToString());
+			}
+		}
+	}
+	if (Quest->GetQuestStatus() == EQuestStatus::Succeeded && !Quest->CompletionRewards.IsEmpty())
+	{
+		IGameplayRewardReceiver* Receiver = nullptr;
+		if (UGameInstance* Game = GetGameInstance())
+		{
+			Game->ForEachSubsystem<UGameInstanceSubsystem>([&Receiver](UGameInstanceSubsystem* Subsystem)
+			{
+				if (!Receiver) { Receiver = Cast<IGameplayRewardReceiver>(Subsystem); }
+			});
+		}
+
+		FQuestRewardResult& RewardResult = Quest->RewardResult;
+		if (!Receiver) { RewardResult.Diagnostic = TEXT("The gameplay reward receiver is unavailable."); }
+		const bool bGranted = Receiver && Receiver->GrantRewards(Quest->CompletionRewards, RewardResult.Diagnostic);
+		RewardResult.State = bGranted ? EQuestRewardState::Granted : EQuestRewardState::Failed;
+		if (!bGranted)
+		{
+			UE_LOG(LogQuestRewards, Warning, TEXT("Quest %s could not grant its completion rewards: %s"),
+				*Quest->GetQuestId().ToString(), *RewardResult.Diagnostic);
+		}
+	}
+
 	if (ActiveInstances.RemoveSingle(Quest) == 0) { return; }
 	auto& Entry = History.AddDefaulted_GetRef();
 	Entry.QuestId = Quest->GetQuestId(); Entry.InstanceId = Quest->GetInstanceId();
 	Entry.DisplayName = Quest->GetDisplayName();
 	Entry.Status = Quest->GetQuestStatus(); Entry.Reason = Quest->GetEndReason(); Entry.LastNodeId = Quest->GetCurrentNodeId();
 	Entry.Objectives = Quest->GetObjectiveViews();
+	Entry.RewardResult = Quest->RewardResult;
+	Entry.Category.Tag = Quest->Category;
+	Entry.Description = Quest->Description;
+	QuestJournalChanged.Broadcast();
 }
 
 void UQuestSubsystem::HandleWorldCleanup(UWorld* World, bool, bool)

@@ -64,6 +64,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RPG|Controller")
 	virtual void PossessCharacterWithMode(APawn* NewCharacter, ERPGControlMode ControlMode);
 
+	void PossessPartyCharacter(ABaseCharacter* NewCharacter);
+	void FlushPressedKeysForPartySwitch();
+	void DiscardHeldMovementKeys(TConstArrayView<FKey> Keys);
+
 	virtual void OnPossess(APawn* InPawn) override;
 	virtual void OnUnPossess() override;
 
@@ -76,6 +80,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "RPG|Controller")
 	void SetControlMode(ERPGControlMode NewControlMode);
 	void SetUIControlModePreservingPressedKeys();
+	bool IsExclusiveControlActive() const { return ExclusiveControlId.IsValid(); }
+	bool SetExclusiveControlMode(FGuid SourceId, ERPGControlMode Mode);
+	void ReleaseExclusiveControl(FGuid SourceId, ERPGControlMode NextMode);
 
 public:
 	// Called when the controlled character chenges, provides a delegate for other components to listen to
@@ -93,10 +100,16 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Combat|Targeting")
 	FPlayerSoftTargetingSettings SoftTargetingSettings;
 private:
+	friend class UCharacterControlComponent;
+
 	bool CaptureTargetingView(FCombatTargetView& View) const;
 	void ResetSoftTargeting();
 	void SetControlModeInternal(ERPGControlMode NewControlMode, bool bFlushEnginePressedKeys);
-	void ClearInputState(bool bFlushEnginePressedKeys);
+	void ClearInputState(bool bFlushEnginePressedKeys, bool bPreserveHeldMovement = false);
+	void FlushPressedKeysForPossession();
+	bool CanResumeHeldMovement() const;
+	void CollectHeldDigitalKeys(TArray<FKey>& HeldKeys) const;
+	void RequestHeldMovementResume();
 
 	UFUNCTION()
 	void ResumeHeldMovement();
@@ -108,7 +121,9 @@ private:
 	double NextSoftTargetUpdate = 0.0;
 	uint64 MoveIntentSuppressedFrame = MAX_uint64;
 	uint64 ControlModeRevision = 0;
+	FGuid ExclusiveControlId;
 	TArray<FKey> PendingHeldMovementKeys;
+	bool bPartySwitchPossession = false;
 protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, DisplayName = "Default Control Mode")
 	ERPGControlMode CurrentControlMode;

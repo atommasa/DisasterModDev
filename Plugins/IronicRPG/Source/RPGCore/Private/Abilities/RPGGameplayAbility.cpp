@@ -11,7 +11,7 @@
 #include "Characters/Components/CombatComponent.h"
 #include "AbilitySystemGlobals.h"
 #include "AbilitySystemBlueprintLibrary.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Attributes/RPGAttributeSet.h"
 #include "Abilities/Tasks/AbilityTask_WaitGameplayEvent.h"
 #include "Abilities/AnimNotify_TriggerEffect.h"
@@ -129,7 +129,20 @@ void URPGGameplayAbility::PreActivate(const FGameplayAbilitySpecHandle Handle, c
 {
 	URPGAbilitySystemComponent* ASC = ActorInfo ? Cast<URPGAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get()) : nullptr;
 	const FGameplayTag InputTag = ASC && !TriggerEventData ? ASC->ConsumeActivationInputTag(Handle) : FGameplayTag();
-	if (IsInstantiated()) { ActivationInputTag = InputTag; }
+	if (IsInstantiated())
+	{
+		ActivationInputTag = InputTag;
+		DeathPresentationSource.Reset();
+		DeathPresentationRequestId.Invalidate();
+		if (AActor* Avatar = ActorInfo ? ActorInfo->AvatarActor.Get() : nullptr; Avatar && TriggerEventData)
+		{
+			if (auto* Combat = Avatar->FindComponentByClass<UCombatComponent>())
+			{
+				DeathPresentationRequestId = Combat->ClaimDeathPresentation(TriggerEventData->EventTag);
+				if (DeathPresentationRequestId.IsValid()) { DeathPresentationSource = Combat; }
+			}
+		}
+	}
 	// Snapshot before activation-owned tags, cancellation, or activated callbacks can re-enter gameplay.
 	Super::PreActivate(Handle, ActorInfo, ActivationInfo, OnGameplayAbilityEndedDelegate, TriggerEventData);
 }
@@ -329,7 +342,15 @@ void URPGGameplayAbility::EndAbility(const FGameplayAbilitySpecHandle Handle, co
 		Movement->ReleaseCastingMovementLock(this, ReleasedHandle);
 	}
 
+	const FGuid FinishedDeathRequest = DeathPresentationRequestId;
+	const TWeakObjectPtr<UCombatComponent> FinishedDeathSource = DeathPresentationSource;
+	DeathPresentationRequestId.Invalidate();
+	DeathPresentationSource.Reset();
 	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
+	if (UCombatComponent* Combat = FinishedDeathSource.Get())
+	{
+		Combat->FinishDeathPresentation(FinishedDeathRequest, false);
+	}
 	// End callbacks may already have reactivated the same per-actor instance.
 	if (!IsActive()) { ActivationInputTag = FGameplayTag(); }
 }

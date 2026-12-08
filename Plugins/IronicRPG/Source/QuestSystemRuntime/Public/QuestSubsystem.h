@@ -7,13 +7,14 @@
 #include "QuestAcceptRequest.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Narrative/DialogueQuestAcceptor.h"
+#include "Quests/QuestJournal.h"
 #include "QuestSubsystem.generated.h"
 
 class UQuest;
 
 // GameInstance-wide shared quest registry. No Blueprint subclass is required.
 UCLASS(BlueprintType, NotBlueprintable)
-class QUESTSYSTEMRUNTIME_API UQuestSubsystem : public UGameInstanceSubsystem, public IDialogueQuestAcceptor
+class QUESTSYSTEMRUNTIME_API UQuestSubsystem : public UGameInstanceSubsystem, public IDialogueQuestAcceptor, public IQuestJournalProvider
 {
 	GENERATED_BODY()
 	friend class UQuestInstance;
@@ -23,6 +24,8 @@ class QUESTSYSTEMRUNTIME_API UQuestSubsystem : public UGameInstanceSubsystem, pu
 public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
+	virtual TArray<FQuestJournalEntry> ReadQuestJournal() const override;
+	virtual FSimpleMulticastDelegate& OnQuestJournalChanged() override { return QuestJournalChanged; }
 	// Load the registered Quest Blueprint class by stable q0000-style Id, then accept it. Successful loads resolve on a later tick.
 	UFUNCTION(BlueprintCallable, Category="Quest", meta=(DefaultToSelf="ContextObject"))
 	UQuestAcceptRequest* RequestAcceptQuest(UPARAM(meta=(IdType="Quest")) FRPGId QuestId, UObject* ContextObject = nullptr);
@@ -85,6 +88,7 @@ private:
 	TArray<TObjectPtr<UQuestInstance>> ActiveInstances;
 	UPROPERTY(Transient)
 	TArray<FQuestHistoryEntry> History;
+	FSimpleMulticastDelegate QuestJournalChanged;
 	TSet<FName> PreparingIds;
 	FString LastDiagnostic;
 	bool bShuttingDown = false;

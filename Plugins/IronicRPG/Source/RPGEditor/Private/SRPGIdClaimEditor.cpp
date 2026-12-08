@@ -4,6 +4,7 @@
 #include "RPGIdCategoryService.h"
 #include "RPGSettings.h"
 #include "RPGIdMigrationSaveUI.h"
+#include "RPGIdReferenceViewer.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "Misc/MessageDialog.h"
@@ -11,8 +12,10 @@
 #include "Assets/RPGPrimaryAsset.h"
 #include "Editor.h"
 #include "PropertyEditorClipboard.h"
+#include "Styling/AppStyle.h"
 #include "Subsystems/AssetEditorSubsystem.h"
 #include "UObject/Package.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboButton.h"
 #include "Widgets/Input/SEditableTextBox.h"
@@ -42,6 +45,21 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 			[
 				SNew(SButton).Text(LOCTEXT("Copy", "Copy")).OnClicked(this, &SRPGIdClaimEditor::CopyId)
 			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+			[
+				SNew(SButton)
+				.Tag(TEXT("FindRPGIdReferences"))
+				.ToolTipText(LOCTEXT("FindReferencesTip", "Find RPG ID References in saved, indexed packages."))
+				.IsEnabled_Lambda([this]() { return RPGIdReferenceViewer::CanOpen(CurrentId().Id); })
+				.OnClicked_Lambda([this]()
+				{
+					RPGIdReferenceViewer::Open(CurrentId().Id);
+					return FReply::Handled();
+				})
+				[
+					SNew(SImage).Image(FAppStyle::GetBrush("ContentBrowser.ReferenceViewer"))
+				]
+			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
 				SNew(SButton).Text_Lambda([this]()
@@ -60,7 +78,24 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
-				SNew(SButton).Text(LOCTEXT("Refresh", "Check Current")).OnClicked(this, &SRPGIdClaimEditor::RefreshAudit)
+				SNew(SButton).Text(LOCTEXT("Refresh", "Check Current"))
+				.ToolTipText(LOCTEXT("CheckCurrentTip", "Checks the current ID against saved and loaded asset owners. For reference checks, use Check in a change draft."))
+				.OnClicked(this, &SRPGIdClaimEditor::RefreshAudit)
+			]
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)
+			[
+				SNew(SImage)
+				.Tag(TEXT("RPGIdClaimHelp"))
+				.Image(FAppStyle::GetBrush("Icons.Help"))
+				.ToolTipText_Lambda([this]()
+				{
+					const FText ClaimPolicy = FRPGIdClaimEditor::GetPolicyText(Owners);
+					return CurrentId().IsValid()
+						? FText::Format(LOCTEXT("ClaimHelp",
+							"{0}\n\nFor IDs in the current release, use Apply Migration. After a rename or migration, save affected packages with Save All. "
+							"Config changes are included in Undo."), ClaimPolicy)
+						: ClaimPolicy;
+				})
 			]
 		]
 		+ SVerticalBox::Slot().AutoHeight().Padding(0, 3)
@@ -89,7 +124,7 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 					LastResult.References.Reset();
 					LastResult.Context = FText::GetEmpty();
 					ResetMigration();
-					LastResult.Message = LOCTEXT("Unchecked", "Draft only. Check before applying; typing or losing focus never changes the asset.");
+					LastResult.Message = LOCTEXT("Unchecked", "Draft changed. Run Check.");
 				})
 			]
 			+ SVerticalBox::Slot().AutoHeight()
@@ -106,7 +141,9 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 				]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
-					SNew(SButton).Text(LOCTEXT("Check", "Check")).OnClicked(this, &SRPGIdClaimEditor::CheckDraft)
+					SNew(SButton).Text(LOCTEXT("Check", "Check"))
+					.ToolTipText(LOCTEXT("CheckDraftTip", "Validate the draft and preview what Apply will change."))
+					.OnClicked(this, &SRPGIdClaimEditor::CheckDraft)
 				]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
@@ -144,18 +181,6 @@ void SRPGIdClaimEditor::Construct(const FArguments& InArgs)
 			SNew(SComboButton).OnGetMenuContent(this, &SRPGIdClaimEditor::BuildConflicts)
 			.Visibility_Lambda([this]() { return LastResult.Conflicts.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
 			.ButtonContent()[SNew(STextBlock).Text(LOCTEXT("Conflicts", "Open conflicting owner"))]
-		]
-		+ SVerticalBox::Slot().AutoHeight()
-		[
-			SNew(STextBlock).AutoWrapText(true).Text_Lambda([this]()
-			{
-				const FText ClaimPolicy = FRPGIdClaimEditor::GetPolicyText(Owners);
-				return CurrentId().IsValid()
-					? FText::Format(LOCTEXT("MigrationPolicy",
-						"{0}\nReferenced ordinary Ids can offer Apply Rename after Check when every authored reference has a certified writer. "
-						"Current-Release Ids use Apply Migration. Packages require Save All; config changes share the Undo transaction."), ClaimPolicy)
-					: ClaimPolicy;
-			})
 		]
 	];
 }

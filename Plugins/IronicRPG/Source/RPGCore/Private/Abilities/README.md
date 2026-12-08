@@ -1,4 +1,14 @@
-# 技能啟動輸入與 Phase 播放設定
+# RPG 技能
+
+## 在 Actor Blueprint 加入 ASC
+
+在 **Components → Add** 搜尋 **RPG**，選擇 **RPG Ability System**。一般 Actor 上的元件會由 GAS 初始化，將該 Actor 設為 Owner 與 Avatar。繼承自 `ABaseCharacter` 的 Blueprint 已有原生 `AbilitySystemComp`，請直接使用它。
+
+一般 Actor 可呼叫 **Learn Ability** 或 **Learn Abilities**，使用 `Allowed Characters` 為空的 Ability Asset。需要角色專用屬性、動畫或角色保存資料的技能，仍須搭配對應的角色功能。
+
+C++ 使用 `#include "Abilities/RPGAbilitySystemComponent.h"`。
+
+## 技能啟動輸入與 Phase 播放設定
 
 ## 查詢真正啟動技能的按鍵 Tag
 

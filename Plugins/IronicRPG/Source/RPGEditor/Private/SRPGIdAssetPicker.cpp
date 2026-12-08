@@ -2,6 +2,7 @@
 
 #include "SRPGIdAssetPicker.h"
 
+#include "RPGIdReferenceViewer.h"
 #include "SRPGIdCategoryPickerFilter.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -95,6 +96,7 @@ TSharedRef<SWidget> SRPGIdAssetPicker::BuildMenu()
 	}
 
 	const FAssetData CurrentAsset = GetCurrentAssetData();
+	const FName CurrentId = CurrentAsset.GetPrimaryAssetId().PrimaryAssetName;
 	FMenuBuilder Menu(true, nullptr, nullptr, true);
 
 	Menu.BeginSection(NAME_None, LOCTEXT("CurrentAsset", "Current Asset"));
@@ -103,6 +105,11 @@ TSharedRef<SWidget> SRPGIdAssetPicker::BuildMenu()
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "Icons.Edit"),
 			FUIAction(FExecuteAction::CreateSP(this, &SRPGIdAssetPicker::EditCurrent),
 				FCanExecuteAction::CreateSP(this, &SRPGIdAssetPicker::CanEditOrCopy)));
+		Menu.AddMenuEntry(LOCTEXT("FindReferences", "Find RPG ID References"),
+			LOCTEXT("FindReferencesTip", "Open Reference Viewer for this ID in saved, indexed packages."),
+			FSlateIcon(FAppStyle::GetAppStyleSetName(), "ContentBrowser.ReferenceViewer"),
+			FUIAction(FExecuteAction::CreateStatic(&RPGIdReferenceViewer::Open, CurrentId),
+				FCanExecuteAction::CreateStatic(&RPGIdReferenceViewer::CanOpen, CurrentId)));
 		Menu.AddMenuEntry(LOCTEXT("Copy", "Copy"), LOCTEXT("CopyTip", "Copy this asset reference"),
 			FSlateIcon(FAppStyle::GetAppStyleSetName(), "GenericCommands.Copy"),
 			FUIAction(FExecuteAction::CreateSP(this, &SRPGIdAssetPicker::CopyCurrent),

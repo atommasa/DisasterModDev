@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "QuestObjective.h"
 #include "DataTypes/RPGId.h"
+#include "Quests/QuestJournal.h"
 #include "QuestRuntimeTypes.generated.h"
 
 class UQuestInstance;
@@ -13,6 +14,21 @@ enum class EQuestStatus : uint8 { Inactive, Active, Succeeded, Failed, Cancelled
 
 UENUM(BlueprintType)
 enum class EQuestEndReason : uint8 { None, EndNode, CancelledByCaller, ObjectiveCancelled, ContextLost, WorldEnded, Shutdown, RuntimeError };
+
+UENUM(BlueprintType)
+enum class EQuestRewardState : uint8 { NotGranted, Granted, Failed };
+
+USTRUCT(BlueprintType)
+struct QUESTSYSTEMRUNTIME_API FQuestRewardResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly, Category="Rewards")
+	EQuestRewardState State = EQuestRewardState::NotGranted;
+
+	UPROPERTY(BlueprintReadOnly, Category="Rewards")
+	FString Diagnostic;
+};
 
 USTRUCT(BlueprintType)
 struct QUESTSYSTEMRUNTIME_API FQuestObjectiveView
@@ -54,6 +70,15 @@ public:
 	FGuid LastNodeId = FGuid();
 	UPROPERTY(BlueprintReadOnly, Category="Quest")
 	TArray<FQuestObjectiveView> Objectives;
+
+	UPROPERTY(BlueprintReadOnly, Category="Rewards")
+	FQuestRewardResult RewardResult;
+
+	UPROPERTY(BlueprintReadOnly, Category="Quest")
+	FQuestCategoryTag Category;
+
+	UPROPERTY(BlueprintReadOnly, Category="Quest")
+	FText Description;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FQuestAccepted, UQuestInstance*, Quest);

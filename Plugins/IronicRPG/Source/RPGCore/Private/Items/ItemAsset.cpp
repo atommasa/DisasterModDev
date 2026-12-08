@@ -17,6 +17,17 @@ UItemFragment* UItemAsset::FindFragmentByClass(TSubclassOf<UItemFragment> Fragme
 	return nullptr;
 }
 
+bool UItemAsset::MatchesEquipmentSlot(const FEquipmentSlotDefinition& Slot) const
+{
+	const auto* Equippable = Cast<UItemFragment_Equippable>(FindFragmentByClass(UItemFragment_Equippable::StaticClass()));
+	if (!Equippable || !Equippable->AllowedSlots.HasTagExact(Slot.Slot)) { return false; }
+	if (Slot.RequiredItemTags.IsEmpty()) { return true; }
+
+	return Slot.TagMatchMode == EEquipmentTagMatchMode::Any
+		? Equippable->EquipmentTags.HasAny(Slot.RequiredItemTags)
+		: Equippable->EquipmentTags.HasAll(Slot.RequiredItemTags);
+}
+
 bool UItemAsset::ValidateDefinition(FString& Diagnostic) const
 {
 	Diagnostic.Reset();

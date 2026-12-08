@@ -101,6 +101,8 @@ bool FRPGIdReferenceMigrationCoverageTest::RunTest(const FString& Parameters)
 	Owners.Add(Request.ExpectedOwner, Request.OldId.Id);
 	FRPGIdReferenceAuditResult Audit;
 	Audit.Hits.Add({ TEXT("Runtime:ConnectedValue"), TEXT("CurrentItem") });
+	Audit.Hits.Add({ TEXT("Blueprint:/Game/BP_Controller.BP_Controller"), TEXT("Graph[UseItem].Node[Entry].FunctionInput[ItemId]") });
+	Audit.Hits.Add({ TEXT("Blueprint:/Game/BP_Controller.BP_Controller"), TEXT("Graph[UseItem].Node[Make].StructIdInput[Id]") });
 	Audit.CoverageGaps.Add(FText::FromString(TEXT("Blueprint index changed during inspection.")));
 
 	const FRPGIdReferenceMigrationPlan Plan = FRPGIdReferenceMigrationPlanner::BuildFromEvidence(
@@ -117,6 +119,7 @@ bool FRPGIdReferenceMigrationCoverageTest::RunTest(const FString& Parameters)
 		return Issue.Code == ERPGIdReferenceMigrationIssueCode::UnsupportedReference
 			&& Issue.Source == TEXT("Runtime:ConnectedValue");
 	}));
+	TestEqual(TEXT("New graph evidence is scan-only until its writer is certified"), Plan.Edits.Num(), 0);
 	return true;
 }
 

@@ -299,6 +299,7 @@ public: // Gameplay Ability System
 
 	// Combines the character definition with serialized legacy Blueprint grants.
 	TArray<FAbilityData> GetInnateAbilities() const;
+	TArray<FAbilityData> GetInnateAbilitiesForAsset(const UCharacterAsset* Asset) const;
 	bool FindInnateAbility(FRPGId AbilityId, FAbilityData& OutData) const;
 
 	UFUNCTION(BlueprintCallable, Category = "Ability System")

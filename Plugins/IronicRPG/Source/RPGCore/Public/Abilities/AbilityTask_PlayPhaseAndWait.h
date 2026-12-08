@@ -164,6 +164,8 @@ private:
 	TWeakObjectPtr<UAbilityTask_AimAtActionTarget> PhaseAimTask;
 	TWeakObjectPtr<UAbilityTask_ApproachActionTarget> PhaseApproachTask;
 	TWeakObjectPtr<class UAbilityTask_MeleeContactWindow> PhaseContactTask;
+	TWeakObjectPtr<class UCombatComponent> DeathPresentationSource;
+	FGuid DeathPresentationRequestId;
 
 	UPROPERTY()
 	int32 PhaseIndex = INDEX_NONE;

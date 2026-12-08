@@ -37,12 +37,41 @@ FInventoryResult UInventorySubsystem::CheckOperation(FRPGId ItemId) const
 
 int32 UInventorySubsystem::GetItemCount(FRPGId ItemId) const { return ItemCounts.FindRef(ItemId); }
 
+TMap<FRPGId, int32> UInventorySubsystem::GetAvailableInventorySnapshot() const
+{
+	TMap<FRPGId, int32> Available;
+	Available.Reserve(ItemCounts.Num());
+	for (const TPair<FRPGId, int32>& Pair : ItemCounts)
+	{
+		Available.Add(Pair.Key, GetAvailableItemCount(Pair.Key));
+	}
+	return Available;
+}
+
+bool UInventorySubsystem::UseItemReference(FRPGId ItemId, FGuid InstanceId, const FItemUseContext& Context, FString& Diagnostic)
+{
+	FInventoryResult Result;
+	if (InstanceId.IsValid())
+	{
+		const FItemInstanceData* Instance = ItemInstances.Find(InstanceId);
+		Result = Instance && Instance->ItemId == ItemId ? UseItemInstance(InstanceId, Context)
+			: FInventoryResult::Make(EInventoryResult::Failed, TEXT("The selected item instance is no longer available."));
+	}
+	else
+	{
+		Result = UseItem(ItemId, Context);
+	}
+	Diagnostic = MoveTemp(Result.Diagnostic);
+	return Result.IsSuccess();
+}
+
 void UInventorySubsystem::CommitCount(FRPGId ItemId, int32 NewCount, EInventoryChangeReason Reason)
 {
 	const int32 OldCount = GetItemCount(ItemId);
 	if (NewCount > 0) { ItemCounts.Add(ItemId, NewCount); }
 	else { ItemCounts.Remove(ItemId); }
 	OnItemCountChanged.Broadcast(ItemId, OldCount, NewCount, Reason);
+	OnInventoryViewChanged.Broadcast();
 }
 
 FInventoryResult UInventorySubsystem::AddItem(FRPGId ItemId, int32 Quantity)
@@ -155,6 +184,7 @@ FInventoryResult UInventorySubsystem::ExecuteItemUse(FRPGId ItemId, FItemUseCont
 	{
 		ItemInstances.Remove(Context.Instance.InstanceId);
 		OnItemInstanceChanged.Broadcast(Context.Instance, EInventoryChangeReason::Used);
+		OnInventoryViewChanged.Broadcast();
 	}
 	else if (bConsume)
 	{
@@ -213,6 +243,7 @@ void UInventorySubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 		ItemCounts = Data ? Data->ItemCounts : TMap<FRPGId, int32>();
 		ItemInstances = Data ? Data->ItemInstances : TMap<FGuid, FItemInstanceData>();
 		OnInventoryRestored.Broadcast();
+		OnInventoryViewChanged.Broadcast();
 	}
 	LoadCompleted.Broadcast();
 }

@@ -6,7 +6,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/GameInstance.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Attributes/RPGAttributeSet.h"
 
 UEquipmentComponent::UEquipmentComponent()
@@ -157,9 +157,9 @@ void UEquipmentComponent::FinishPresentation(uint64 Revision, const FEquipmentSa
 	}
 	for (const auto& Pair : Data.Slots)
 	{
-		const auto* Slot = Definition->GetEquipmentSlots().FindByPredicate([&Pair](const auto& Entry) { return Entry.Slot == Pair.Key; });
+		const FEquipmentSlotDefinition* Slot = Definition->FindEquipmentSlot(Pair.Key);
 		const UItemAsset* Item = URPGAssetLibrary::GetRPGAsset<UItemAsset>(Pair.Value);
-		if (!Slot || !EquipmentLoading::ValidateItem(Item, Pair.Key, Error))
+		if (!Slot || !EquipmentLoading::ValidateItem(Item, *Slot, Error))
 		{
 			FailPresentation(Error.IsEmpty() ? TEXT("Unknown equipment slot.") : Error); return;
 		}
@@ -183,7 +183,7 @@ void UEquipmentComponent::FinishPresentation(uint64 Revision, const FEquipmentSa
 		const UItemAsset* Item = URPGAssetLibrary::GetRPGAsset<UItemAsset>(Pair.Value);
 		const auto* Visual = Cast<UItemFragment_WorldVisual>(Item->FindFragmentByClass(UItemFragment_WorldVisual::StaticClass()));
 		if (!Visual || !Visual->Mesh.Get()) { continue; }
-		const auto* Slot = Definition->GetEquipmentSlots().FindByPredicate([&Pair](const auto& Entry) { return Entry.Slot == Pair.Key; });
+		const FEquipmentSlotDefinition* Slot = Definition->FindEquipmentSlot(Pair.Key);
 		UStaticMeshComponent* Mesh = NewObject<UStaticMeshComponent>(Character.Get(), NAME_None, RF_Transient);
 		Character->AddInstanceComponent(Mesh);
 		Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -215,18 +215,17 @@ FInventoryResult UEquipmentComponent::EquipItem(FGameplayTag Slot, FRPGId ItemId
 			: FInventoryResult::Make(EInventoryResult::Failed, TEXT("Inventory is unavailable."));
 	}
 	const UCharacterAsset* Definition = Character->GetCharacterAsset();
+	const FEquipmentSlotDefinition* SlotDefinition = Definition ? Definition->FindEquipmentSlot(Slot) : nullptr;
+	const UItemAsset* Item = URPGAssetLibrary::GetRPGAsset<UItemAsset>(ItemId);
 	FString Error;
-	if (!Definition || !Definition->GetEquipmentSlots().ContainsByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; }) ||
-		!EquipmentLoading::ValidateItem(URPGAssetLibrary::GetRPGAsset<UItemAsset>(ItemId), Slot, Error))
+	if (!SlotDefinition || !EquipmentLoading::ValidateItem(Item, *SlotDefinition, Error))
 	{
 		return FInventoryResult::Make(EInventoryResult::Failed, Error.IsEmpty() ? TEXT("Invalid equipment slot.") : Error);
 	}
-	if (!ValidateItemAttributes(URPGAssetLibrary::GetRPGAsset<UItemAsset>(ItemId), Error))
+	if (!ValidateItemAttributes(Item, Error))
 	{
 		return FInventoryResult::Make(EInventoryResult::Failed, Error);
 	}
-	const auto* SlotDefinition = Definition->GetEquipmentSlots().FindByPredicate([Slot](const auto& Entry) { return Entry.Slot == Slot; });
-	const UItemAsset* Item = URPGAssetLibrary::GetRPGAsset<UItemAsset>(ItemId);
 	const auto* Visual = Cast<UItemFragment_WorldVisual>(Item->FindFragmentByClass(UItemFragment_WorldVisual::StaticClass()));
 	if (Visual && Visual->Mesh.Get() && !SlotDefinition->SocketName.IsNone() &&
 		!Character->GetMesh()->DoesSocketExist(SlotDefinition->SocketName))

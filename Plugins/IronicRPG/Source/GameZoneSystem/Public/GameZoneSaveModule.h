@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Characters/EnemyEncounter.h"
 #include "DataTypes/RPGId.h"
 #include "Levels/GameZoneContext.h"
 #include "Levels/GameZonePointData.h"
@@ -18,4 +19,7 @@ struct GAMEZONESYSTEM_API FGameZoneSaveModule
 
     UPROPERTY(SaveGame)
     TMap<FGuid, FGameZonePointData> PointOverrides;
+
+    UPROPERTY(SaveGame)
+    TSet<FEnemyEncounterKey> ClearedEnemyEncounters;
 };

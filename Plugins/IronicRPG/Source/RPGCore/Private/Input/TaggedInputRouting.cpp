@@ -1,5 +1,5 @@
 // Copyright Ironic Studio. All Rights Reserved.
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/RPGGameplayAbility.h"
 #include "UObject/StrongObjectPtr.h"
 
@@ -254,6 +254,7 @@ void URPGAbilitySystemComponent::ReleaseGameplayInput(const FActiveTaggedInput& 
 
 void URPGAbilitySystemComponent::EndPlay(EEndPlayReason::Type Reason)
 {
+	++AbilityLearnGeneration;
 	CancelAllInputEvents();
 	bCancellingInputEvents = true;
 	InputTagListeners.Reset();

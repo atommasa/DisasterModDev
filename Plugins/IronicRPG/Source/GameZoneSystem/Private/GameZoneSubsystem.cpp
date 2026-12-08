@@ -28,6 +28,7 @@
 #include "Engine/Engine.h"
 #include "Engine/StreamableManager.h"
 #include "Engine/Texture2D.h"
+#include "Streaming/LevelStreamingDelegates.h"
 #include "UObject/StrongObjectPtr.h"
 
 #include "CharacterSubsystem.h"
@@ -140,6 +141,8 @@ void UGameZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 	Collection.ActivateExternalSubsystem(USaveGameSubsystem::StaticClass());
 	Collection.ActivateExternalSubsystem(ULoadingScreenSubsystem::StaticClass());
 	Collection.ActivateExternalSubsystem(UCharacterSubsystem::StaticClass());
+	FWorldDelegates::LevelComponentsUpdated.AddUObject(this, &UGameZoneSubsystem::SuppressClearedPlacedEnemies);
+	FLevelStreamingDelegates::OnLevelBeginMakingVisible.AddUObject(this, &UGameZoneSubsystem::SuppressClearedStreamingEnemies);
 
 #if WITH_EDITOR
 	FWorldDelegates::OnStartGameInstance.AddWeakLambda(this, [this](UGameInstance*)
@@ -184,6 +187,8 @@ void UGameZoneSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 
 void UGameZoneSubsystem::Deinitialize()
 {
+	FWorldDelegates::LevelComponentsUpdated.RemoveAll(this);
+	FLevelStreamingDelegates::OnLevelBeginMakingVisible.RemoveAll(this);
 	ResetArrival();
 	if (PostGarbageCollectHandle.IsValid())
 	{
@@ -315,7 +320,7 @@ FTransform UGameZoneSubsystem::ResolveEntryTransform() const
 }
 
 TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(FGameZoneContext NewContext, TDelegate<void()> Completion,
-	EGameZoneArrivalReason Reason, uint32 SaveRequestId)
+	EGameZoneArrivalReason Reason, uint32 SaveRequestId, TOptional<TSet<FEnemyEncounterKey>> EncounterLoad)
 {
 	if (IsTravelling() || !NewContext.ZoneId.IsValid())
 	{
@@ -329,11 +334,17 @@ TRPGCoroutine<> UGameZoneSubsystem::BeginZoneTravel(FGameZoneContext NewContext,
 	}
 
 	ResetArrival();
+	if (EncounterLoad.IsSet())
+	{
+		PendingEncounterLoad = MoveTemp(EncounterLoad);
+		EncounterLoadSource = GetWorld();
+	}
 	bIsTravelling = true;
 	const FGuid ArrivalId = FGuid::NewGuid();
 	PendingArrival.ArrivalId = ArrivalId;
 	PendingArrival.Context = NewContext;
 	PendingArrival.Reason = Reason;
+	PendingArrival.SaveLoadRequestId = SaveRequestId;
 	ArrivalSaveRequestId = SaveRequestId;
 	PendingContext = NewContext;
 	PendingTravelCompletion = MoveTemp(Completion);
@@ -407,6 +418,12 @@ TRPGCoroutine<> UGameZoneSubsystem::CompleteZoneTravel()
 		co_return;
 	}
 
+	if (UsesPendingEncounterLoad(World))
+	{
+		ClearedEnemyEncounters = MoveTemp(PendingEncounterLoad.GetValue());
+		PendingEncounterLoad.Reset();
+		EncounterLoadSource.Reset();
+	}
 	CurrentContext = PendingContext;
 
 	const FTransform DestinationTransform = ResolveEntryTransform();
@@ -1436,6 +1453,7 @@ void UGameZoneSubsystem::SaveDataTo(FInstancedStruct& SaveData)
 
 	ZoneSave.CurrentContext = CurrentContext;
 	ZoneSave.PointOverrides = MarkerRegistry->CaptureSaveOverrides();
+	ZoneSave.ClearedEnemyEncounters = GetClearedEncounters(GetWorld());
 
 	APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0);
 	APawn* Pawn = PC ? PC->GetPawn() : nullptr;
@@ -1454,9 +1472,9 @@ void UGameZoneSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 {
 	auto* Save = GetGameInstance() ? GetGameInstance()->GetSubsystem<USaveGameSubsystem>() : nullptr;
 	const uint32 SaveRequestId = Save ? Save->GetPendingProviderLoadRequest(this) : 0;
-	if (SaveRequestId && IsTravelling())
+	if (IsTravelling())
 	{
-		Save->ReportProviderLoadFailed(this, SaveRequestId, TEXT("Cannot load a game while a zone travel is active."));
+		if (Save) { Save->ReportProviderLoadFailed(this, SaveRequestId, TEXT("Cannot load a game while a zone travel is active.")); }
 		return;
 	}
 	FGameZoneContext ContextToLoad;
@@ -1520,7 +1538,8 @@ void UGameZoneSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 	BeginZoneTravel(ContextToLoad, TDelegate<void()>::CreateWeakLambda(this, [this]()
 		{
 			LoadCompleteDelegate.Broadcast();
-		}), bNewGame ? EGameZoneArrivalReason::NewGame : EGameZoneArrivalReason::LoadSave, SaveRequestId);
+		}), bNewGame ? EGameZoneArrivalReason::NewGame : EGameZoneArrivalReason::LoadSave, SaveRequestId,
+		ZoneSave ? ZoneSave->ClearedEnemyEncounters : TSet<FEnemyEncounterKey>());
 }
 
 FSimpleMulticastDelegate& UGameZoneSubsystem::OnLoadComplete()

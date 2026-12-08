@@ -2,12 +2,14 @@
 
 
 #include "CharacterSubsystem.h"
+#include "Controllers/PlayerActionPolicy.h"
+#include "Controllers/RPGAIController.h"
 #include "Settings/CharacterSystemSettings.h"
 #include "SaveGameSubsystem.h"
 #include "Kismet/GameplayStatics.h"
 
 #include "Characters/Attributes/RPGAttributeSet.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/Components/RPGCharacterMovementComponent.h"
 #include "Characters/CharacterControlComponent.h"
 #include "Characters/Components/CombatComponent.h"
@@ -58,19 +60,27 @@ void UCharacterSubsystem::Deinitialize()
 	ABaseCharacter::OnCharacterReady.Remove(CharacterReadyHandle);
 	ABaseCharacter::OnCharacterEndingPlay.Remove(CharacterEndingPlayHandle);
 	InstanceCharacters.Empty();
+	ManagedCharacterLoads.Reset();
 	Super::Deinitialize();
 }
 
 void UCharacterSubsystem::SaveCharacterDataToMap(ABaseCharacter* Instance)
 {
-	if (IsValid(Instance) && Instance->UsesCharacterDataMap() && Instance->IsCharacterDataInitialized() && CharacterDataMap.Contains(Instance->GetId()))
+	if (IsValid(Instance) && IsCurrentManagedCharacter(Instance) && Instance->IsCharacterDataInitialized())
 	{
+		FCharacterSaveData* Stored = CharacterDataMap.Find(Instance->GetId());
+		if (!Stored) { return; }
 		FCharacterSaveData Data = Instance->GetCharacterData();
 		// Equipment remains authoritative in the data layer while old Pawns retire after a load.
-		Data.Equipment = CharacterDataMap.FindChecked(Instance->GetId()).Equipment;
+		Data.Equipment = Stored->Equipment;
+		if (!IsCommittedPartyInstance(Instance))
+		{
+			Data.LearnedAbilities = Stored->LearnedAbilities;
+			Data.EquippedAbilities = Stored->EquippedAbilities;
+		}
 		Data.bIsSaveData = true; // Mark as save data
 
-		CharacterDataMap[Instance->GetId()] = Data;
+		*Stored = MoveTemp(Data);
 	}
 }
 
@@ -188,6 +198,11 @@ bool UCharacterSubsystem::RegisterCharacter(ABaseCharacter* Character)
 	}
 
 	const FGuid Guid = Character->GetInstanceId();
+	if (Character->UsesCharacterDataMap() &&
+		ManagedCharacterLoads.FindOrAdd(TWeakObjectPtr<const ABaseCharacter>(Character), LoadRequestSerial) != LoadRequestSerial)
+	{
+		return false;
+	}
 	if (ABaseCharacter* Existing = InstanceCharacters.FindRef(Guid).Get())
 	{
 		if (Existing != Character)
@@ -216,6 +231,7 @@ void UCharacterSubsystem::UnregisterCharacter(ABaseCharacter* Character)
 		InstanceCharacters.Remove(Guid);
 		NotifyPartyCombatContext(GetWorld());
 	}
+	ManagedCharacterLoads.Remove(TWeakObjectPtr<const ABaseCharacter>(Character));
 }
 
 ABaseCharacter* UCharacterSubsystem::FindCharacterByInstanceId(const FGuid& InstanceId) const
@@ -262,6 +278,31 @@ bool UCharacterSubsystem::UnlockCharacter(FRPGId Id)
 	OnCharacterRosterChanged.Broadcast();
 	return true;
 }
+
+#if WITH_EDITOR
+TRPGAsyncResult<> UCharacterSubsystem::LockCharacterForTesting(FRPGId Id)
+{
+	FCharacterRosterState* State = CharacterRoster.Find(Id);
+	if (!State)
+	{
+		return TRPGAsyncResult<>::Failure(TEXT("Party.CharacterNotFound"), TEXT("The character is not in the roster."));
+	}
+	if (bIsSpawningPartyMembers)
+	{
+		return TRPGAsyncResult<>::Failure(TEXT("Party.SpawnInProgress"), TEXT("A party change is already in progress."));
+	}
+	if (IsPartyMember(Id) || IsPartyMemberRequired(Id))
+	{
+		return TRPGAsyncResult<>::Failure(TEXT("Party.CharacterInParty"), TEXT("Remove the character from the committed party before locking."));
+	}
+	if (State->bUnlocked)
+	{
+		State->bUnlocked = false;
+		OnCharacterRosterChanged.Broadcast();
+	}
+	return TRPGAsyncResult<>::Success();
+}
+#endif
 
 bool UCharacterSubsystem::EndCharacterTemporaryLeave(FRPGId Id)
 {
@@ -426,11 +467,12 @@ TRPGCoroutine<TRPGAsyncResult<ABaseCharacter*>> UCharacterSubsystem::SpawnCharac
 			TEXT("Failed to spawn the character actor."));
 	}
 
+	const uint32 RequestSerial = LoadRequestSerial;
 	NewCharacter->PrepareForSubsystemSpawn(CharacterDataMap.Contains(Id));
+	if (NewCharacter->UsesCharacterDataMap()) { ManagedCharacterLoads.Add(TWeakObjectPtr<const ABaseCharacter>(NewCharacter), RequestSerial); }
 	NewCharacter->FinishSpawning(FTransform(Rotation, Location));
 	const TWeakObjectPtr<ABaseCharacter> WeakCharacter(NewCharacter);
 	const TWeakObjectPtr<UCharacterSubsystem> WeakThis(this);
-	const uint32 RequestSerial = LoadRequestSerial;
 	const FCharacterSaveData Data = CharacterDataMap.FindRef(Id);
 	const TRPGAsyncResult<> InitResult = co_await NewCharacter->InitializeCharacterAsync(Id, Data);
 
@@ -475,6 +517,7 @@ ABaseCharacter* UCharacterSubsystem::SpawnCharacterByAsset(UCharacterAsset* Asse
 	}
 
 	NewCharacter->PrepareForSubsystemSpawn(CharacterDataMap.Contains(Asset->GetId()));
+	if (NewCharacter->UsesCharacterDataMap()) { ManagedCharacterLoads.Add(TWeakObjectPtr<const ABaseCharacter>(NewCharacter), LoadRequestSerial); }
 	NewCharacter->FinishSpawning(FTransform(Rotation, Location));
 
 	if (FCharacterSaveData* SavedData = CharacterDataMap.Find(Asset->GetId()))
@@ -639,7 +682,8 @@ ABaseCharacter* UCharacterSubsystem::GetPartyMemberInstanceById(FRPGId Id) const
 bool UCharacterSubsystem::AttachPartyMemberInstance(ABaseCharacter* Character)
 {
 	if (bIsSpawningPartyMembers || !IsValid(Character) || Character->IsActorBeingDestroyed() ||
-		Character->GetWorld() != GetWorld() || !Character->GetId().IsValid())
+		Character->GetWorld() != GetWorld() || !Character->GetId().IsValid() ||
+		(Character->UsesCharacterDataMap() && !IsCurrentManagedCharacter(Character)))
 	{
 		return false;
 	}
@@ -685,18 +729,30 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::SpawnPartyMembersCoreAsync
 FRPGVoidCoroutine UCharacterSubsystem::ConfirmPartyEdit(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode,
 	EPartyOperationResult& Result, FLatentActionInfo LatentInfo)
 {
-	Result = co_await ConfirmPartyEditCoreAsync(Location, Rotation, SpawnPartyMode);
+	const TWeakObjectPtr<APlayerController> Player(UGameplayStatics::GetPlayerController(this, 0));
+	const auto CanCommit = [Player]()
+	{
+		return UPlayerActionLibrary::GetPlayerActionAvailability(Player.Get(), RPGPlayerActions::EditParty).bAllowed;
+	};
+	Result = co_await ConfirmPartyEditCoreAsync(Location, Rotation, SpawnPartyMode, CanCommit);
+	if (Result != EPartyOperationResult::Success && !CanCommit())
+	{
+		DiscardPartyEdit();
+		Result = EPartyOperationResult::PlayerActionBlocked;
+	}
 	co_return;
 }
 
-TRPGCoroutine<EPartyOperationResult> UCharacterSubsystem::ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation, ESpawnPartyMode SpawnPartyMode)
+TRPGCoroutine<EPartyOperationResult> UCharacterSubsystem::ConfirmPartyEditCoreAsync(FVector Location, FRotator Rotation,
+	ESpawnPartyMode SpawnPartyMode, TFunction<bool()> CanCommit)
 {
+	if (CanCommit && !CanCommit()) { co_return EPartyOperationResult::PlayerActionBlocked; }
 	if (bIsSpawningPartyMembers) { co_return EPartyOperationResult::InvalidOperation; }
 	TArray<FRPGId> Candidate = GetEditedPartyMembers();
 	const EPartyOperationResult Validation = ValidateParty(Candidate);
 	if (Validation != EPartyOperationResult::Success) { co_return Validation; }
 
-	const TRPGAsyncResult<> Result = co_await RebuildPartyAsync(MoveTemp(Candidate), Location, Rotation, SpawnPartyMode, {}, true, {}, true);
+	const TRPGAsyncResult<> Result = co_await RebuildPartyAsync(MoveTemp(Candidate), Location, Rotation, SpawnPartyMode, MoveTemp(CanCommit), true, {}, true);
 	co_return Result.IsSuccess() ? EPartyOperationResult::Success : EPartyOperationResult::InvalidOperation;
 }
 
@@ -766,6 +822,10 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::RebuildPartyAsync(
 			TEXT("Party.SpawnInProgress"),
 			TEXT("Another party spawn operation is already in progress."));
 	}
+	if (bRestoringCharacterData)
+	{
+		co_return TRPGAsyncResult<>::Failure(TEXT("Party.CharacterDataLoading"), TEXT("Character data is still being restored."));
+	}
 
 	if (!PlayableCharacterClass)
 	{
@@ -823,7 +883,8 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::RebuildPartyAsync(
 
 			ABaseCharacter* Candidate = InstanceCharacters.FindRef(CandidateGuid).Get();
 
-			if (IsValid(Candidate) && Candidate->GetId() == NewParty[NewIndex])
+			if (IsValid(Candidate) && Candidate->GetId() == NewParty[NewIndex] &&
+				(!Candidate->UsesCharacterDataMap() || IsCurrentManagedCharacter(Candidate)))
 			{
 				CandidatePartyGuids[NewIndex] = CandidateGuid;
 				ReusedGuids.Add(CandidateGuid);
@@ -925,6 +986,12 @@ TRPGCoroutine<TRPGAsyncResult<>> UCharacterSubsystem::RebuildPartyAsync(
 		for (const FGuid& SpawnedGuid : NewlySpawnedGuids) { DespawnCharacterInstance(SpawnedGuid); }
 		bIsSpawningPartyMembers = false;
 		co_return TRPGAsyncResult<>::Failure(TEXT("Party.NoPlayableMember"), TEXT("No remaining character can take control."));
+	}
+
+	// Capture outgoing skill data while the original actors still own their committed slots.
+	for (const FGuid& OldGuid : OldPartyGuids)
+	{
+		if (!ReusedGuids.Contains(OldGuid)) { SaveCharacterDataToMap(InstanceCharacters.FindRef(OldGuid).Get()); }
 	}
 
 	// Commit atomically only after every new member is initialized.
@@ -1181,6 +1248,18 @@ void UCharacterSubsystem::PossessParty()
 
 void UCharacterSubsystem::SwitchToCharacter(ESwitchCharacterPolicy SwitchPolicy, float DurationOverridden, bool bCanSwitchToDead)
 {
+	const int32 Index = FindPartySwitchIndex(SwitchPolicy, bCanSwitchToDead);
+	if (Index != INDEX_NONE) { SwitchPlayerCharacterByIndex(Index, DurationOverridden); }
+}
+
+FRPGId UCharacterSubsystem::GetPartySwitchTargetId(ESwitchCharacterPolicy SwitchPolicy, bool bCanSwitchToDead) const
+{
+	const int32 Index = FindPartySwitchIndex(SwitchPolicy, bCanSwitchToDead);
+	return PartyMemberIds.IsValidIndex(Index) ? PartyMemberIds[Index] : FRPGId();
+}
+
+int32 UCharacterSubsystem::FindPartySwitchIndex(ESwitchCharacterPolicy SwitchPolicy, bool bCanSwitchToDead) const
+{
 	const int32 Count = PartyMemberGuids.Num();
 	const int32 Direction = SwitchPolicy == ESwitchCharacterPolicy::ToNext ? 1 : -1;
 	for (int32 Step = 1; Step < Count; ++Step)
@@ -1189,10 +1268,10 @@ void UCharacterSubsystem::SwitchToCharacter(ESwitchCharacterPolicy SwitchPolicy,
 		const ABaseCharacter* Candidate = FindCharacterByInstanceId(PartyMemberGuids[Index]);
 		if (Candidate && (bCanSwitchToDead || !(Candidate->CombatComponent && Candidate->CombatComponent->IsCharacterDead())))
 		{
-			SwitchPlayerCharacterByIndex(Index, DurationOverridden);
-			return;
+			return Index;
 		}
 	}
+	return INDEX_NONE;
 }
 
 void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const float DurationOverridden)
@@ -1202,8 +1281,11 @@ void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const 
 		return;
 	}
 
-	if (APlayerController* PC = UGameplayStatics::GetPlayerController(GetWorld(), 0))
+	if (ARPGPlayerController* PC = Cast<ARPGPlayerController>(UGameplayStatics::GetPlayerController(GetWorld(), 0)))
 	{
+		if (PC->IsExclusiveControlActive()) { return; }
+		ABaseCharacter* Previous = Cast<ABaseCharacter>(PC->GetPawn());
+		if (Previous && Previous->CombatComponent && Previous->CombatComponent->IsCharacterDown()) { return; }
 		ABaseCharacter* NewPlayerCharacter = InstanceCharacters.FindRef(PartyMemberGuids[Index]).Get();
 
 		if (NewPlayerCharacter && NewPlayerCharacter->GetId() == PartyMemberIds[Index])
@@ -1213,38 +1295,70 @@ void UCharacterSubsystem::SwitchPlayerCharacterByIndex(const int32 Index, const 
 				return;
 			}
 
-			// We do not want character to move when switching
-			if (UCharacterControlComponent* ControlComponent = PC->FindComponentByClass<UCharacterControlComponent>())
-			{
-				ControlComponent->DisableAllInputs();
-			}
-
 			if (ARPGPlayerCameraManager* CamMgr = Cast<ARPGPlayerCameraManager>(PC->PlayerCameraManager))
 			{
+				if (CamMgr->GetActorCameraTransitionId()) { return; }
+				if (UCharacterControlComponent* Control = PC->FindComponentByClass<UCharacterControlComponent>()) { Control->DisableAllInputs(); }
+				PartySwitchCameraSource = Previous;
 				CamMgr->ActorCameraViewTransition(
 					NewPlayerCharacter,
 					DurationOverridden >= 0.0f ? DurationOverridden : SwitchCharacterDuration,
 					nullptr,
-					[WeakThis = TWeakObjectPtr<UCharacterSubsystem>(this), Guid = NewPlayerCharacter->GetInstanceId()](const FVector& Position, const FRotator& Rotation) {
+					[WeakThis = TWeakObjectPtr<UCharacterSubsystem>(this), WeakPC = TWeakObjectPtr<ARPGPlayerController>(PC),
+						Source = TWeakObjectPtr(Previous), Guid = NewPlayerCharacter->GetInstanceId()](const FVector&, const FRotator& Rotation) {
 						UCharacterSubsystem* Characters = WeakThis.Get();
-						if (!Characters) { return; }
-						const int32 CurrentIndex = Characters->PartyMemberGuids.Find(Guid);
-						ABaseCharacter* Target = Characters->FindCharacterByInstanceId(Guid);
-						if (!Target || !Characters->PartyMemberIds.IsValidIndex(CurrentIndex) || Characters->PartyMemberIds[CurrentIndex] != Target->GetId())
+						ARPGPlayerController* Controller = WeakPC.Get();
+						if (!Characters || !Controller) { return; }
+						Characters->PartySwitchCameraId = 0;
+						Characters->PartySwitchCameraSource.Reset();
+						const ABaseCharacter* Expected = Source.Get();
+						if (Controller->GetPawn() != Expected || (Expected && Expected->CombatComponent && Expected->CombatComponent->IsCharacterDown())) { return; }
+						if (!Characters->TryCommitPartyPossession(*Controller, Guid, Rotation, Expected))
 						{
-							if (APlayerController* PC = UGameplayStatics::GetPlayerController(Characters->GetWorld(), 0))
-							{
-								if (UCharacterControlComponent* Control = PC->FindComponentByClass<UCharacterControlComponent>()) { Control->EnableAllInputs(); }
-							}
-							return;
+							if (auto* Control = Controller->FindComponentByClass<UCharacterControlComponent>()) { Control->EnableAllInputs(); }
 						}
-						Characters->PlayerPartyIndex = CurrentIndex;
-						Characters->UpdatePossessedCharacter(Target, Position, Rotation);
 					}
 				);
+				PartySwitchCameraId = CamMgr->GetActorCameraTransitionId();
 			}
 		}
 	}
+}
+
+void UCharacterSubsystem::CancelPartySwitchCamera(const ARPGPlayerController& Controller, const ABaseCharacter& Source)
+{
+	if (PartySwitchCameraSource.Get() != &Source || !PartySwitchCameraId) { return; }
+	if (auto* Camera = Cast<ARPGPlayerCameraManager>(Controller.PlayerCameraManager))
+	{
+		Camera->CancelActorCameraTransition(PartySwitchCameraId);
+	}
+	PartySwitchCameraId = 0;
+	PartySwitchCameraSource.Reset();
+}
+
+bool UCharacterSubsystem::CanPossessLivingPartyMember(const ARPGPlayerController& Controller, const ABaseCharacter* Member) const
+{
+	if (IsPartyUpdateInProgress() || !IsValid(Member) || Member->IsActorBeingDestroyed() || Member->GetWorld() != Controller.GetWorld() ||
+		!IsCommittedPartyInstance(Member) || !Member->IsCharacterDataInitialized() || !CanJoinParty(Member->GetId()) ||
+		(Member->IsPlayerControlled() && Member->GetController() != &Controller)) { return false; }
+	const UCombatComponent* Combat = Member->CombatComponent;
+	if (Combat && (Combat->IsCharacterDown() || Combat->IsCharacterReviving())) { return false; }
+	const auto* AI = Cast<ARPGAIController>(Member->GetController());
+	return !AI || !AI->IsStoryModeRequested();
+}
+
+ABaseCharacter* UCharacterSubsystem::FindNextLivingPartyMember(const ARPGPlayerController& Controller, const ABaseCharacter& Source) const
+{
+	const int32 SourceIndex = PartyMemberGuids.Find(Source.GetInstanceId());
+	if (!PartyMemberIds.IsValidIndex(SourceIndex) || GetPartyMemberInstanceById(PartyMemberIds[SourceIndex]) != &Source) { return nullptr; }
+	const int32 Count = PartyMemberGuids.Num();
+	for (int32 Offset = 1; Offset < Count; ++Offset)
+	{
+		const int32 Index = (SourceIndex + Offset) % Count;
+		ABaseCharacter* Member = FindCharacterByInstanceId(PartyMemberGuids[Index]);
+		if (CanPossessLivingPartyMember(Controller, Member)) { return Member; }
+	}
+	return nullptr;
 }
 
 void UCharacterSubsystem::SwitchPlayerCharacterById(FRPGId Id, const float DurationOverridden)
@@ -1252,30 +1366,36 @@ void UCharacterSubsystem::SwitchPlayerCharacterById(FRPGId Id, const float Durat
 	SwitchPlayerCharacterByIndex(PartyMemberIds.IndexOfByKey(Id), DurationOverridden);
 }
 
-void UCharacterSubsystem::UpdatePossessedCharacter(ABaseCharacter* NewCharacter, const FVector& Position, const FRotator& Rotation)
+bool UCharacterSubsystem::TryCommitPartyPossession(
+	ARPGPlayerController& Controller, FGuid TargetInstanceId, const FRotator& ControlRotation, const APawn* ExpectedPawn)
 {
-	if (!NewCharacter)
+	if (bCommittingPartyPossession || bIsSpawningPartyMembers || !Controller.HasAuthority() || Controller.GetWorld() != GetWorld()
+		|| Controller.IsExclusiveControlActive() || (ExpectedPawn && Controller.GetPawn() != ExpectedPawn) || !TargetInstanceId.IsValid())
 	{
-		return;
+		return false;
 	}
 
-	if (ARPGPlayerController* PC = Cast<ARPGPlayerController>(UGameplayStatics::GetPlayerController(GetWorld(), 0)))
+	const int32 Index = PartyMemberGuids.Find(TargetInstanceId);
+	ABaseCharacter* Target = FindCharacterByInstanceId(TargetInstanceId);
+	if (!IsValid(Target) || !PartyMemberIds.IsValidIndex(Index) || PartyMemberIds[Index] != Target->GetId() || !CanJoinParty(Target->GetId()))
 	{
-		// A camera transition can theoretically complete after another possession
-		// path has already selected this pawn. Avoid a redundant direct Possess;
-		// ARPGPlayerController::PossessCharacter also protects this invariant for
-		// the party-ready path.
-		if (PC->GetPawn() != NewCharacter)
+		return false;
+	}
+
+	TGuardValue<bool> CommitGuard(bCommittingPartyPossession, true);
+	const int32 PreviousIndex = PlayerPartyIndex;
+	PlayerPartyIndex = Index;
+	if (Controller.GetPawn() != Target) { Controller.PossessPartyCharacter(Target); }
+	if (!IsValid(Target) || Controller.GetPawn() != Target || Target->GetController() != &Controller)
+	{
+		if (PlayerPartyIndex == Index && PartyMemberGuids.IsValidIndex(Index) && PartyMemberGuids[Index] == TargetInstanceId)
 		{
-			PC->PossessCharacter(NewCharacter);
+			PlayerPartyIndex = PreviousIndex;
 		}
-
-		PC->SetControlRotation(Rotation);
+		return false;
 	}
-	else
-	{
-		UE_LOG(LogCharacterSubsystem, Warning, TEXT("PlayerController is not a RPGPlayerController!"));
-	}
+	Controller.SetControlRotation(ControlRotation);
+	return true;
 }
 
 FName UCharacterSubsystem::GetSaveModuleType() const
@@ -1307,6 +1427,11 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 	// GameInstanceSubsystem survives map changes and repeated loads. Clear the
 	// previous runtime layer before accepting the new saved data.
 	const uint32 ThisLoadRequest = ++LoadRequestSerial;
+	bRestoringCharacterData = true;
+	for (auto It = ManagedCharacterLoads.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid()) { It.RemoveCurrent(); }
+	}
 	TWeakObjectPtr<UCharacterSubsystem> WeakThis(this);
 	PendingPartyMembers.Reset();
 
@@ -1318,9 +1443,7 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 		CharacterRoster = CharacterSave->Roster;
 		RequiredPartyMemberIds = CharacterSave->RequiredPartyMembers;
 
-		OnCharacterDataRestored.Broadcast();
-		OnCharacterRosterChanged.Broadcast();
-		OnLoadComplete().Broadcast();
+		RestoreSavedAbilitySlots(ThisLoadRequest);
 
 		return;
 	}
@@ -1331,8 +1454,7 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 	const UCharacterSystemSettings* Settings = GetDefault<UCharacterSystemSettings>();
 	if (!Settings)
 	{
-		OnCharacterDataRestored.Broadcast();
-		OnLoadComplete().Broadcast();
+		CompleteCharacterDataLoad(ThisLoadRequest);
 		return;
 	}
 
@@ -1362,9 +1484,7 @@ void UCharacterSubsystem::LoadDataFrom(const FInstancedStruct& SaveData)
 				}
 			}
 
-			StrongThis->OnCharacterDataRestored.Broadcast();
-			StrongThis->OnCharacterRosterChanged.Broadcast();
-			StrongThis->OnLoadComplete().Broadcast();
+			StrongThis->RestoreSavedAbilitySlots(ThisLoadRequest);
 		});
 }
 

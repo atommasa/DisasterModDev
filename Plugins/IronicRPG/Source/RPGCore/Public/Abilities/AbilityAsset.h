@@ -15,6 +15,14 @@
 
 class URPGGameplayAbility;
 
+UENUM(BlueprintType)
+enum class EAbilityEquipEligibility : uint8
+{
+	Allowed,
+	NotEquippable,
+	CharacterNotAllowed
+};
+
 /**
  * The Ability Asset class represents a skill ability in the RPG game, including its properties and default data.
  */
@@ -28,6 +36,13 @@ class RPGCORE_API UAbilityAsset : public URPGPrimaryAsset
 public:
 	UAbilityAsset(const FObjectInitializer& ObjectInitializer);
 	~UAbilityAsset();
+
+	// Evaluates the asset's equipment rules for a character, independent of the character's learned skills.
+	UFUNCTION(BlueprintPure, Category="Ability|Eligibility")
+	EAbilityEquipEligibility EvaluateEquipEligibility(UPARAM(meta=(IdType="Character")) FRPGId CharacterId) const;
+
+	EAbilitySlotResult GetEquipSlotResult(FRPGId CharacterId) const;
+	bool AllowsLearningForCharacter(FRPGId CharacterId) const { return AllowedCharacters.IsEmpty() || AllowedCharacters.Contains(CharacterId); }
 
 protected:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="AI|Preparation")
@@ -82,6 +97,10 @@ protected:
 	bool bCanBeEquipped = true;
 	ASSET_PROP_GETTER(bool, bCanBeEquipped)
 
+	// An empty list allows any character that has this ability. Otherwise the character ID must match an entry.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category="Ability|Eligibility", meta=(IdType="Character", DisplayName="Allowed Characters"))
+	TArray<FRPGId> AllowedCharacterIds;
+
 	// Allows deliberate AI actions; event-driven death, hit reactions, and other GAS activation remain independent.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "AI|Eligibility")
 	bool bCanBeUsedByAI = true;
@@ -107,7 +126,6 @@ protected:
 	TArray<FGameplayTagContainer> RequireAnimTagContainers;
 	ASSET_PROP_GETTER(TArray<FGameplayTagContainer>, RequireAnimTagContainers)
 
-	// The characters that are allowed to use this ability or learn it.
 	// If empty, all characters can use it.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Ability", meta=(IdType = "Character"))
 	TSet<FRPGId> AllowedCharacters;
@@ -187,6 +205,9 @@ protected:
 	ASSET_PROP_GETTER(TSoftObjectPtr<UTexture2D>, Icon)
 
 #if WITH_EDITOR
+public:
+	virtual EDataValidationResult IsDataValid(FDataValidationContext& Context) const override;
+
 protected:
 	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
 

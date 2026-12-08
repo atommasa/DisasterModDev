@@ -58,6 +58,7 @@ FInventoryResult UInventorySubsystem::ReceiveItemInstance(const FItemInstanceDat
 	const FItemInstanceData Record = Instance;
 	ItemInstances.Add(Record.InstanceId, Record);
 	OnItemInstanceChanged.Broadcast(Record, EInventoryChangeReason::Acquired);
+	OnInventoryViewChanged.Broadcast();
 	auto Result = FInventoryResult::Make(EInventoryResult::Success, FString(), 1);
 	Result.InstanceId = Record.InstanceId;
 	return Result;
@@ -76,6 +77,7 @@ FInventoryResult UInventorySubsystem::RemoveItemInstance(FGuid InstanceId)
 	TGuardValue<bool> Guard(bMutating, true);
 	ItemInstances.Remove(InstanceId);
 	OnItemInstanceChanged.Broadcast(Instance, EInventoryChangeReason::Removed);
+	OnInventoryViewChanged.Broadcast();
 	return FInventoryResult::Make(EInventoryResult::Success, FString(), -1);
 }
 

@@ -1,6 +1,6 @@
 // Copyright Ironic Studio. All Rights Reserved.
 #if WITH_DEV_AUTOMATION_TESTS
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Controllers/BaseControlComponent.h"
 #include "EdGraph/EdGraph.h"
 #include "EdGraphSchema_K2.h"

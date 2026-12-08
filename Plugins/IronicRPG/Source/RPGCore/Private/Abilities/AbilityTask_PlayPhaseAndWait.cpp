@@ -3,10 +3,13 @@
 
 #include "Abilities/AbilityTask_PlayPhaseAndWait.h"
 
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Abilities/RPGGameplayAbility.h"
 #include "Abilities/Tasks/AbilityTask_PlayMontageAndWait.h"
+#include "Animation/AnimInstance.h"
+#include "Animation/AnimMontage.h"
 #include "Characters/BaseCharacter.h"
+#include "Characters/Components/CombatComponent.h"
 #include "Targeting/AbilityTask_AimAtActionTarget.h"
 #include "Targeting/AbilityTask_ApproachActionTarget.h"
 #include "Targeting/AbilityTask_MeleeContactWindow.h"
@@ -36,6 +39,11 @@ void UAbilityTask_PlayPhaseAndWait::Activate()
 	Super::Activate();
 
 	URPGGameplayAbility* RPGAbility = Cast<URPGGameplayAbility>(Ability);
+	if (RPGAbility)
+	{
+		DeathPresentationSource = RPGAbility->DeathPresentationSource;
+		DeathPresentationRequestId = RPGAbility->DeathPresentationRequestId;
+	}
 	if (!RPGAbility || PhaseIndex < 0 || PhaseIndex >= RPGAbility->GetRequiredMontageCount())
 	{
 		FinishTask(EPhaseTaskResult::Cancelled, false);
@@ -92,6 +100,17 @@ void UAbilityTask_PlayPhaseAndWait::Activate()
 
 	if (!RPGAbility->IsActive() || bIsFinishing || GetState() == EGameplayTaskState::Finished) { return; }
 	PlayMontageTask->ReadyForActivation();
+	if (UCombatComponent* Combat = DeathPresentationSource.Get(); Combat && !bIsFinishing)
+	{
+		const FGameplayAbilityActorInfo* ActorInfo = RPGAbility->GetCurrentActorInfo();
+		if (UAnimInstance* AnimInstance = ActorInfo ? ActorInfo->GetAnimInstance() : nullptr)
+		{
+			if (const FAnimMontageInstance* Montage = AnimInstance->GetActiveInstanceForMontage(OutputStruct.Montage.Get()))
+			{
+				Combat->SetDeathPresentationMontage(DeathPresentationRequestId, *AnimInstance, Montage->GetInstanceID());
+			}
+		}
+	}
 }
 
 void UAbilityTask_PlayPhaseAndWait::StartPhaseTargeting(URPGGameplayAbility& RPGAbility)
@@ -213,6 +232,12 @@ void UAbilityTask_PlayPhaseAndWait::FinishTask(EPhaseTaskResult Result, bool bSt
 		StopPlayingPhase();
 	}
 
+	const bool bDeathPhase = DeathPresentationRequestId.IsValid() && Result != EPhaseTaskResult::ComboTransition;
+	if (UCombatComponent* Combat = DeathPresentationSource.Get(); Combat && bDeathPhase)
+	{
+		Combat->FinishDeathPresentation(DeathPresentationRequestId, Result == EPhaseTaskResult::Completed);
+	}
+
 	if (ShouldBroadcastAbilityTaskDelegates())
 	{
 		switch (Result)
@@ -231,6 +256,16 @@ void UAbilityTask_PlayPhaseAndWait::FinishTask(EPhaseTaskResult Result, bool bSt
 
 		case EPhaseTaskResult::ComboTransition:
 			break;
+		}
+	}
+
+	if (bDeathPhase && Result != EPhaseTaskResult::Completed)
+	{
+		auto* RPGAbility = Cast<URPGGameplayAbility>(Ability);
+		if (RPGAbility && RPGAbility->IsActive() && RPGAbility->DeathPresentationRequestId == DeathPresentationRequestId)
+		{
+			RPGAbility->EndAbility(RPGAbility->GetCurrentAbilitySpecHandle(), RPGAbility->GetCurrentActorInfo(), RPGAbility->GetCurrentActivationInfo(),
+				true, true);
 		}
 	}
 

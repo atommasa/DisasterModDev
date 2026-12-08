@@ -98,6 +98,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category="Equipment")
 	const TArray<FEquipmentSlotDefinition>& GetEquipmentSlots() const { return EquipmentSlots; }
+	const FEquipmentSlotDefinition* FindEquipmentSlot(FGameplayTag Slot) const;
 	bool ValidateEquipmentDefinitions(FString& OutError) const;
 
 protected:

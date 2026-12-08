@@ -6,13 +6,16 @@
 #include "Items/ItemAsset.h"
 #include "IDetailTreeNode.h"
 #include "IPropertyRowGenerator.h"
+#include "PropertyHandle.h"
 #include "PropertyEditorModule.h"
 #include "SRPGIdAssetPicker.h"
 #include "AssetRegistry/AssetData.h"
+#include "Engine/AssetManager.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Editor.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/DataValidation.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
 
@@ -34,6 +37,45 @@ namespace EquipmentRegistryTests
 		}
 		~FSettingsScope() { GetMutableDefault<UEquipmentSettings>()->SlotTypes = Previous; }
 	};
+
+	struct FItemsScope
+	{
+		FString Root = TEXT("/Temp/EquipmentAuthoring/") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		TArray<TStrongObjectPtr<UItemAsset>> Items;
+
+		UItemAsset* Add(FName Id, FGameplayTag EquipmentTag = {})
+		{
+			auto* Item = NewObject<UItemAsset>(CreatePackage(*(Root / Id.ToString())), Id);
+			const auto* IdProperty = FindFProperty<FStructProperty>(UItemAsset::StaticClass(), TEXT("Id"));
+			*IdProperty->ContainerPtrToValuePtr<FRPGId>(Item) = FRPGId(Id);
+			auto* Fragment = NewObject<UItemFragment_Equippable>(Item);
+			Fragment->AllowedSlots.AddTag(EquipmentHandTag());
+			if (EquipmentTag.IsValid()) { Fragment->EquipmentTags.AddTag(EquipmentTag); }
+			Item->Fragments.Add(Fragment);
+			Items.Emplace(Item);
+			UAssetManager::Get().RegisterSpecificPrimaryAsset(Item->GetPrimaryAssetId(), FAssetData(Item));
+			return Item;
+		}
+
+		~FItemsScope()
+		{
+			for (const auto& Item : Items) { UAssetManager::Get().UnloadPrimaryAsset(Item->GetPrimaryAssetId()); }
+			UAssetManager::Get().RemovePrimaryAssetsForTypeInMountPoint(TEXT("Item"), Root);
+		}
+	};
+
+	TSharedPtr<IPropertyHandle> FindField(const TArray<TSharedRef<IDetailTreeNode>>& Nodes, FName Name)
+	{
+		for (const auto& Node : Nodes)
+		{
+			const auto Handle = Node->CreatePropertyHandle();
+			if (Handle && Handle->GetProperty() && Handle->GetProperty()->GetFName() == Name) { return Handle; }
+			TArray<TSharedRef<IDetailTreeNode>> Children;
+			Node->GetChildren(Children, true);
+			if (auto Result = FindField(Children, Name)) { return Result; }
+		}
+		return nullptr;
+	}
 
 	TSharedPtr<SCheckBox> FindCheckBox(TSharedPtr<SWidget> Widget)
 	{
@@ -114,6 +156,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCategoryAssetPickerTypeLimitTest, "IronicRPG.E
 bool FCategoryAssetPickerTypeLimitTest::RunTest(const FString&)
 {
 	EquipmentRegistryTests::FSettingsScope Settings;
+	EquipmentRegistryTests::FItemsScope Items;
+	const UItemAsset* DefaultItem = Items.Add(TEXT("i9788"));
 	TStrongObjectPtr<UCharacterAsset> Character(NewObject<UCharacterAsset>(GetTransientPackage(), NAME_None, RF_Transactional));
 	EquipmentAuthoring::SetSlotEnabled(*Character, EquipmentHandTag(), true);
 	auto Rows = EquipmentRegistryTests::MakeRows(Character.Get());
@@ -128,7 +172,7 @@ bool FCategoryAssetPickerTypeLimitTest::RunTest(const FString&)
 		const FName Package(*(TEXT("/Temp/EquipmentPicker/") + Id.ToString()));
 		return FAssetData(Package, TEXT("/Temp/EquipmentPicker"), Id, Class->GetClassPathName(), MoveTemp(Tags));
 	};
-	const FAssetData Item = Metadata(UItemAsset::StaticClass(), TEXT("Item"), TEXT("i9780"));
+	const FAssetData Item(DefaultItem);
 	const FAssetData Other = Metadata(UCharacterAsset::StaticClass(), TEXT("Character"), TEXT("c9780"));
 	const FAssetData WrongClass = Metadata(UCharacterAsset::StaticClass(), TEXT("Item"), TEXT("i9781"));
 	TestEqual(TEXT("Existing IdType metadata drives the picker"), Picker->LimitedType.Get(NAME_None), FName(TEXT("Item")));
@@ -138,10 +182,10 @@ bool FCategoryAssetPickerTypeLimitTest::RunTest(const FString&)
 	Picker->SelectAsset(Other);
 	TestTrue(TEXT("Wrong selection does not alter defaults"), Character->GetDefaultData().Equipment.Slots.IsEmpty());
 	Picker->SelectAsset(Item);
-	TestEqual(TEXT("Item selection writes its id"), Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()), FRPGId(TEXT("i9780")));
+	TestEqual(TEXT("Item selection writes its id"), Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()), DefaultItem->GetId());
 	Picker->SelectAssetFromKeyboard({ Other });
 	TestEqual(TEXT("Wrong keyboard selection preserves the item"),
-		Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()), FRPGId(TEXT("i9780")));
+		Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()), DefaultItem->GetId());
 	Picker->Clear();
 	TestTrue(TEXT("Explicit clear still works"), Character->GetDefaultData().Equipment.Slots.IsEmpty());
 	return true;
@@ -152,6 +196,8 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentRegistryCharacterTest, "IronicRPG.Equ
 bool FEquipmentRegistryCharacterTest::RunTest(const FString&)
 {
 	EquipmentRegistryTests::FSettingsScope Settings;
+	EquipmentRegistryTests::FItemsScope Items;
+	const FRPGId DefaultItem = Items.Add(TEXT("i9788"))->GetId();
 	TStrongObjectPtr<UCharacterAsset> Character(NewObject<UCharacterAsset>(GetTransientPackage(), NAME_None, RF_Transactional));
 	auto Rows = EquipmentRegistryTests::MakeRows(Character.Get());
 	const auto Hand = EquipmentRegistryTests::FindSlot(Rows->GetRootTreeNodes(), TEXT("Registry Hand"));
@@ -165,11 +211,10 @@ bool FEquipmentRegistryCharacterTest::RunTest(const FString&)
 	TestTrue(TEXT("Undo restores the unsupported slot"), Character->GetEquipmentSlots().IsEmpty());
 	GEditor->RedoTransaction();
 	TestEqual(TEXT("Redo restores support"), Character->GetEquipmentSlots().Num(), 1);
-	TestTrue(TEXT("Assign default equipment"), EquipmentAuthoring::SetDefaultItem(*Character, EquipmentHandTag(), FRPGId(TEXT("i9780"))));
-	TestEqual(TEXT("Default uses existing saved reference shape"), Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()),
-		FRPGId(TEXT("i9780")));
+	TestTrue(TEXT("Assign default equipment"), EquipmentAuthoring::SetDefaultItem(*Character, EquipmentHandTag(), DefaultItem));
+	TestEqual(TEXT("Default uses existing saved reference shape"), Character->GetDefaultData().Equipment.Slots.FindRef(EquipmentHandTag()), DefaultItem);
 	TestFalse(TEXT("Cannot author a default on an unsupported slot"),
-		EquipmentAuthoring::SetDefaultItem(*Character, EquipmentBodyTag(), FRPGId(TEXT("i9780"))));
+		EquipmentAuthoring::SetDefaultItem(*Character, EquipmentBodyTag(), DefaultItem));
 	EquipmentAuthoring::SetSlotEnabled(*Character, EquipmentHandTag(), false);
 	TestTrue(TEXT("Disabling removes its authored default"), Character->GetDefaultData().Equipment.Slots.IsEmpty());
 	GEditor->UndoTransaction();
@@ -182,13 +227,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentRegistryValidationTest, "IronicRPG.Eq
 bool FEquipmentRegistryValidationTest::RunTest(const FString&)
 {
 	EquipmentRegistryTests::FSettingsScope Settings;
+	EquipmentRegistryTests::FItemsScope Items;
+	const UItemAsset* Item = Items.Add(TEXT("i9788"));
 	TStrongObjectPtr<UCharacterAsset> Character(NewObject<UCharacterAsset>(GetTransientPackage(), NAME_None, RF_Transactional));
 	EquipmentAuthoring::SetSlotEnabled(*Character, EquipmentHandTag(), true);
-	EquipmentAuthoring::SetDefaultItem(*Character, EquipmentHandTag(), FRPGId(TEXT("i9780")));
-	TStrongObjectPtr<UItemAsset> Item(NewObject<UItemAsset>());
-	auto* Fragment = NewObject<UItemFragment_Equippable>(Item.Get());
-	Fragment->AllowedSlots.AddTag(EquipmentHandTag());
-	Item->Fragments.Add(Fragment);
+	EquipmentAuthoring::SetDefaultItem(*Character, EquipmentHandTag(), Item->GetId());
 	FString Error;
 	TestTrue(TEXT("Registered character layout validates"), Character->ValidateEquipmentDefinitions(Error));
 	TestTrue(TEXT("Registered item slots validate"), Item->ValidateDefinition(Error));
@@ -202,6 +245,53 @@ bool FEquipmentRegistryValidationTest::RunTest(const FString&)
 	TestFalse(TEXT("Editor cannot enable a slot outside registry"), EquipmentAuthoring::SetSlotEnabled(*Character, EquipmentHandTag(), true));
 	TestTrue(TEXT("Editor can explicitly remove stale configuration"), EquipmentAuthoring::SetSlotEnabled(*Character, EquipmentHandTag(), false));
 	TestTrue(TEXT("Character validates after repair"), Character->ValidateEquipmentDefinitions(Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEquipmentTagAuthoringTest, "IronicRPG.Equipment.Editor.CompatibilityAndDefaults",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEquipmentTagAuthoringTest::RunTest(const FString&)
+{
+	EquipmentRegistryTests::FSettingsScope Settings;
+	EquipmentRegistryTests::FItemsScope Items;
+	const FGameplayTag Slot = EquipmentHandTag();
+	const auto Bow = FGameplayTag::RequestGameplayTag(TEXT("Test.IronicRPG.Equipment.Weapon.Bow"));
+	const auto OneHanded = FGameplayTag::RequestGameplayTag(TEXT("Test.IronicRPG.Equipment.Weapon.Sword.OneHanded"));
+	const UItemAsset* BowItem = Items.Add(TEXT("i9788"), Bow);
+	const UItemAsset* SwordItem = Items.Add(TEXT("i9789"), OneHanded);
+	TStrongObjectPtr<UCharacterAsset> Character(NewObject<UCharacterAsset>(GetTransientPackage(), NAME_None, RF_Transactional));
+	EquipmentAuthoring::SetSlotEnabled(*Character, Slot, true);
+	auto Rows = EquipmentRegistryTests::MakeRows(Character.Get());
+	const auto& Root = Rows->GetRootTreeNodes();
+	const auto Required = EquipmentRegistryTests::FindField(Root, GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, RequiredItemTags));
+	const auto MatchMode = EquipmentRegistryTests::FindField(Root, GET_MEMBER_NAME_CHECKED(FEquipmentSlotDefinition, TagMatchMode));
+	const auto Picker = EquipmentRegistryTests::FindDefaultPicker(Root);
+	if (!TestTrue(TEXT("The enabled slot shows requirements, match mode and the default picker"), Required && MatchMode && Picker)) { return false; }
+	TestEqual(TEXT("Requirement picker uses the compatibility namespace"), Required->GetMetaData(TEXT("Categories")), TEXT("Equipment.Compatibility"));
+	TestTrue(TEXT("The compatibility root is registered"), FGameplayTag::RequestGameplayTag(TEXT("Equipment.Compatibility"), false).IsValid());
+	TestTrue(TEXT("The native property handle writes the bow requirement"),
+		Required->SetValueFromFormattedString(FGameplayTagContainer(Bow).ToString()) == FPropertyAccess::Success);
+	TestTrue(TEXT("Requirement is saved to the enabled slot"), Character->FindEquipmentSlot(Slot)->RequiredItemTags.HasTagExact(Bow));
+
+	TestTrue(TEXT("The default authoring command accepts a compatible item"), EquipmentAuthoring::SetDefaultItem(*Character, Slot, BowItem->GetId()));
+	TestFalse(TEXT("The same command rejects an incompatible item"), EquipmentAuthoring::SetDefaultItem(*Character, Slot, SwordItem->GetId()));
+	TestEqual(TEXT("Selecting an incompatible default preserves the prior item"),
+		Character->GetDefaultData().Equipment.Slots.FindRef(Slot), BowItem->GetId());
+	const UObject& Asset = *Character;
+	FDataValidationContext Valid;
+	TestTrue(TEXT("Compatible default passes asset validation"), Asset.IsDataValid(Valid) != EDataValidationResult::Invalid);
+
+	Required->SetValueFromFormattedString(FGameplayTagContainer(OneHanded).ToString());
+	FDataValidationContext Invalid;
+	TestEqual(TEXT("Asset validation catches an already-authored default after a rule change"), Asset.IsDataValid(Invalid),
+		EDataValidationResult::Invalid);
+	TestTrue(TEXT("Asset validation reports the slot and default ID"), Invalid.GetIssues().ContainsByPredicate([&](const auto& Issue)
+	{
+		const FString Message = Issue.Message.ToString();
+		return Message.Contains(Slot.ToString()) && Message.Contains(BowItem->GetId().ToString());
+	}));
+	EquipmentAuthoring::SetDefaultItem(*Character, Slot, {});
+	TestTrue(TEXT("The incompatible authored default can be explicitly cleared"), Character->GetDefaultData().Equipment.Slots.IsEmpty());
 	return true;
 }
 

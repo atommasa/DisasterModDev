@@ -21,6 +21,8 @@ namespace
 			&& Left.ActionTag == Right.ActionTag
 			&& Left.DisplayName.EqualTo(Right.DisplayName)
 			&& Left.Icon == Right.Icon
+			&& Left.PromptWidgetClass == Right.PromptWidgetClass
+			&& Left.PromptText.EqualTo(Right.PromptText)
 			&& Left.bEnabled == Right.bEnabled
 			&& Left.UnavailableReasonTag == Right.UnavailableReasonTag
 			&& Left.UnavailableReasonText.EqualTo(Right.UnavailableReasonText)

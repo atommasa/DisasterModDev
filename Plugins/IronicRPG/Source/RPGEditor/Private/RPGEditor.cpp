@@ -25,6 +25,7 @@
 #include "RPGIdReferenceMigrationHandoff.h"
 #include "RPGIdMigrationSave.h"
 #include "RPGIdBlueprintReferenceIndex.h"
+#include "RPGIdBlueprintSearchExtension.h"
 #include "RPGIdCategoryUI.h"
 #include "RPGContentBrowserSort.h"
 #include "RPGDataAssetWizard.h"
@@ -46,6 +47,7 @@ void FRPGEditorModule::StartupModule()
 	FRPGIdReferenceMigrationHandoff::Register();
 	FRPGIdMigrationSave::Register();
 	FRPGIdBlueprintReferenceIndex::Register();
+	URPGIdBlueprintSearchExtension::Register();
 	FRPGIdCategoryUI::Register();
 	FRPGContentBrowserSort::Register();
 	FRPGDataAssetWizard::Register();
@@ -135,6 +137,7 @@ void FRPGEditorModule::ShutdownModule()
 	FRPGDataAssetWizard::Unregister();
 	FRPGContentBrowserSort::Unregister();
 	FRPGIdCategoryUI::Unregister();
+	URPGIdBlueprintSearchExtension::Unregister();
 	FRPGIdBlueprintReferenceIndex::Unregister();
 	FRPGIdMigrationSave::Unregister();
 	FRPGIdReferenceMigrationHandoff::Unregister();

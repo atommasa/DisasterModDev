@@ -2,16 +2,34 @@
 
 Quest 使用單一 Blueprint 作者資產：`UQuest : URPGPrimaryAsset`，搭配既有 `UQuestBlueprint`／`UQuestBlueprintGeneratedClass`，編輯器沿用 `RPGGraphEditor`。不需再建立一份外層 Quest DataAsset。Graph 只呈現階段與結果分支；Objective 是 Group 內可編輯的 UObject 實例，不建立獨立目標節點或拉線。
 
-此版本提供流程編輯、驗證、任務接取／取消、Graph 執行、Defeat Enemy Group 目標與當次遊戲紀錄。`UQuestSubsystem` 管理任務，`UQuestInstance` 執行一筆流程並持有獨立 Objectives；NarrativeComponent 繼續負責對話與演出。尚未提供內建收集目標、任務 UI、獎勵、SaveSystem 接入、換圖後恢復或多人同步。
+此版本提供流程編輯、驗證、任務接取／取消、Graph 執行、Defeat Enemy Group 目標、完成獎勵與當次遊戲的任務日誌。`UQuestSubsystem` 管理任務，`UQuestInstance` 執行一筆流程並持有獨立 Objectives。NarrativeComponent 負責對話與演出。內建收集目標、任務進度存讀、換圖後恢復與多人同步仍待開發。
 
 ## 建立與編輯流程
 
 1. 完成編譯後重開 Unreal Editor。在 Content Browser 的 **Quest Assets → Quest Asset** 建立資產。
-2. 開啟 Quest 編輯器；`Class Defaults` 設定 `Display Name`／`Description`，以及 `Id` 的 Claim。`QuestGraph` 編輯任務流程，`QuestEventGraph` 保留一般 Blueprint 編輯入口。
+2. 開啟 Quest 編輯器，在 `Class Defaults` 設定 `Display Name`、`Description` 和 `Quest Category`，並以 `Id` 執行 Claim。`QuestGraph` 編輯任務流程，`QuestEventGraph` 保留一般 Blueprint 編輯入口。
 3. Graph 自動有不可刪除／複製的 **Quest Start**。右鍵 **Quest Flow → Objective Group** 新增一個任務階段；另有 **Play Dialogue**、**Quest End** 與共用 **Reroute**。
 4. 選取 Group，在 Details 設定 `Group Name`，於 `Objectives` 新增項目、選擇具體 Objective 子類並展開設定。中央顯示群組名稱及每項 Required／Optional 目標，Notes 可另作備註。
 5. 將 Start 接到 Group；Group 的 **Succeeded** 與 **Failed** 分別接下一個 Group 或 End。選取 End，在 `Result` 指定 **Succeeded／Failed**，預設成功。
 6. Compile 後儲存。Details、複製貼上、刪除、Undo／Redo 沿共用編輯框架；Dialogue 的台詞、選項與演出仍在 Dialogue Graph 編輯。
+
+## 任務日誌
+
+遊戲中在暫停選單選 **Quest**。用 **Q／E** 切換分類，**W／S** 或上下方向鍵選擇任務，**C** 返回暫停選單。
+
+- 任務分類在各 Quest Blueprint 的 **Class Defaults → Quest Category** 設定。未指定的任務歸入 `Quest.Category.Other`。
+- 可見的分類與順序在 `/Game/UI/Quest/WB_QuestMenu` 的 **Class Defaults → Category Tags** 設定。**Category Display Names** 可覆寫顯示名稱。分類也涵蓋該 Tag 的子分類。陣列留空時顯示所有已接取的任務。
+- 清單合併當前任務與同一 GameInstance 的已結束紀錄，並依 Quest ID 顯示最新一次。詳情提供資料中已有的說明、目前階段以及已經過的目標和進度。
+
+## 完成獎勵
+
+在 Quest Blueprint 點 **Class Defaults**，於 **Rewards** 設定獎勵，然後 Compile／Save。
+
+- **Items** 每列選一個 **Item Id**，並填正整數 **Quantity**。一般物品可填多件。個體物品每列給一件，重複列會建立各自的 GUID。
+- **Character Experience** 每列選一個 **Character Id**，並填正整數 **Experience**。例如設定角色 `c0000` 與 `1000`，該角色的 `CurrentExp` 基礎值會增加 1000。已出場的隊員立即更新，候補角色透過角色資料保留，之後進隊時套用。
+- 每次接取會保存當次獎勵設定，抵達成功 End 時結算一次。失敗與取消會結束該次流程，獎勵狀態維持 `NotGranted`。重新接取後成功通關會結算新一輪。
+- `OnQuestEnded` 發送前已完成發獎。Blueprint 可在事件中的 Quest 呼叫 **Get Reward Result**，檢查 `Granted`、`NotGranted` 或 `Failed`。設定錯誤會附回原因，該批物品和經驗保持原值，任務仍保留圖上指定的 End 結果。
+- 已發放的物品與經驗隨既有背包與角色存檔保存。這一版直接增加經驗，升級門檻與曲線仍由角色成長設計決定。
 
 ## 擊敗指定敵人群組
 
@@ -28,10 +46,19 @@ Quest 使用單一 Blueprint 作者資產：`UQuest : URPGPrimaryAsset`，搭配
 
 Dialogue 內使用 **Grant Quest** 時沿用玩家 Context，與 Objective 的群組引用獨立。可在 FreeMovement 前授予戰鬥任務，對話後續節點仍能繼續播放；已接取的任務不隨 Dialogue 停止而取消。
 
+### 一次性任務敵群
+
+1. 在關卡的 **Enemy Group → Respawn** 勾 **Persist When Cleared** 並填 **Encounter Id**。每個區域內使用唯一的名稱。區域來自關卡的 **Game Zone Id**。
+2. **Clear on Defeat All** 會在名單封口且所有成員確實被擊敗時記錄清場。若要等 Quest 成功才讓敵人退場，關閉該選項，並在 Quest Blueprint 的 **Class Defaults → Enemy Encounters → Retire Encounters on Success** 填對應的 **Zone Id** 和 **Encounter Id**。成功時也會移除仍活著的成員。
+3. **Block Acceptance When Cleared** 可使用同一組識別碼阻擋重接。若允許先清場再接任務，留空這個陣列。**Defeat Enemy Group** 會承認已載入群組的清除紀錄。任務也可填 **Saved Encounter**，讓群組尚未載入時能讀取同一筆紀錄。
+4. 預放於群組 **Placed Enemies** 的敵人會在啟用前套用清場狀態。若敵人可能在 World Partition 中先於群組載入，在該敵人的 **Combat Component → Placed Enemy Encounter Id** 填相同的 Encounter Id。Play Sequence 的 **Enemy Group Bindings** 在清除後會略過對應 Spawnable。自訂 Blueprint Spawner 在生成前使用群組的 **Can Spawn Enemies**。
+
+清場在本次遊戲立即生效，普通儲存時一併寫入目前存檔。讀取時會套用該存檔的清場紀錄，尚未清場的敵群按關卡設定生成。新建群組預設每次載入可重生。
+
 從上一版更新：移除 EnemyGroupBindingsComponent 與 Quest Enemy Group Slots；重新在每個 Defeat Enemy Group Objective、Play Sequence 的群組登記列填入 Enemy Group Reference。舊槽位不會自動遷移成關卡 Actor 引用。
 
 
-擊敗以 Combat 的實際 Dying／Dead 狀態為準，RequestDeath 本身不計數；每名成員只算一次，已記錄的擊敗在角色銷毀後保留。未擊敗便消失、生成失敗或關閉後空群組會令目標失敗；Required Count 已達成時不受其他缺失成員阻擋。目標可讀取這個群組已發生的擊敗，不追溯全世界歷史擊殺，也不限制玩家最後一擊。群組紀錄屬於當次 Actor 生命週期，尚無重置、保存或跨圖恢復。
+擊敗以 Combat 的實際 Dying／Dead 狀態為準，RequestDeath 本身不計數；每名成員只算一次，已記錄的擊敗在角色銷毀後保留。未擊敗便消失、生成失敗或關閉後空群組會令目標失敗；Required Count 已達成時不受其他缺失成員阻擋。目標可讀取這個群組已發生的擊敗，不追溯全世界歷史擊殺，也不限制玩家最後一擊。成員的登記與個別擊敗紀錄跟隨當前群組 Actor。一次性敵群可保存整場遭遇的清除狀態。
 
 ## 在任務中播放對話
 

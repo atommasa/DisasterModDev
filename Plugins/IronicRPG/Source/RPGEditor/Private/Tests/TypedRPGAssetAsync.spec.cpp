@@ -1,6 +1,7 @@
 // Copyright Ironic Studio. All Rights Reserved.
 
 #if WITH_DEV_AUTOMATION_TESTS && WITH_EDITOR
+#include "RPGIdGraphPin.h"
 #include "Tests/RPGAssetAsyncTestActor.h"
 
 #include "Assets/LoadRPGAssetAsync.h"
@@ -18,6 +19,7 @@
 #include "Kismet2/KismetEditorUtilities.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "NodeFactory.h"
 #include "UObject/StructOnScope.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTypedRPGAssetAsyncTest, "IronicRPG.RPGEditor.TypedRPGAssetAsync",
@@ -31,6 +33,22 @@ bool FTypedRPGAssetAsyncTest::RunTest(const FString&)
 
 	UClass* NodeClass = FindObject<UClass>(nullptr, TEXT("/Script/RPGGraphEditor.K2Node_LoadRPGAssets"));
 	if (!TestNotNull(TEXT("The typed async node is loaded"), NodeClass)) { return false; }
+	UClass* QuestClass = FindObject<UClass>(nullptr, TEXT("/Script/QuestSystemRuntime.Quest"));
+	if (!TestNotNull(TEXT("The native Quest class is available"), QuestClass)) { return false; }
+	auto* QuestBlueprint = FKismetEditorUtilities::CreateBlueprint(QuestClass, GetTransientPackage(),
+		MakeUniqueObjectName(GetTransientPackage(), UBlueprint::StaticClass(), TEXT("AsyncQuestClassTest")), BPTYPE_Normal,
+		UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
+	UClass* GeneratedQuestClass = QuestBlueprint ? QuestBlueprint->GeneratedClass.Get() : nullptr;
+	if (!TestNotNull(TEXT("The Quest Blueprint subclass was created"), GeneratedQuestClass)) { return false; }
+
+	const TArray<UClass*> Choices = SRPGAsyncAssetClassGraphPin::GetAssetClassChoices();
+	TestTrue(TEXT("Registered native Quest and Item families appear in the picker"), Choices.Contains(QuestClass) &&
+		Choices.Contains(UItemAsset::StaticClass()));
+	TestFalse(TEXT("Quest Blueprint subclasses are absent from the picker"), Choices.ContainsByPredicate([QuestClass](const UClass* Class)
+	{
+		return Class != QuestClass && Class->IsChildOf(QuestClass);
+	}));
+
 	auto* Blueprint = FKismetEditorUtilities::CreateBlueprint(ARPGAssetAsyncTestActor::StaticClass(), GetTransientPackage(),
 		MakeUniqueObjectName(GetTransientPackage(), UBlueprint::StaticClass(), TEXT("TypedAssetAsyncTest")), BPTYPE_Normal,
 		UBlueprint::StaticClass(), UBlueprintGeneratedClass::StaticClass());
@@ -70,9 +88,28 @@ bool FTypedRPGAssetAsyncTest::RunTest(const FString&)
 		Graph->AddNode(Action);
 		Action->CreateNewGuid();
 		Action->AllocateDefaultPins();
-		Schema->TrySetDefaultObject(*Action->FindPinChecked(TEXT("AssetClass")), UItemAsset::StaticClass());
+		UEdGraphPin* ClassPin = Action->FindPinChecked(TEXT("AssetClass"), EGPD_Input);
+		const auto Picker = FNodeFactory::CreatePinWidget(ClassPin);
+		TestTrue(TEXT("The async Asset Class pin uses the RPG family picker"), Picker &&
+			Picker->GetType() == TEXT("SRPGAsyncAssetClassGraphPin"));
+
+		// The batch adapter has the same class parameter but is an ordinary function call.
+		auto* Adapter = NewObject<UK2Node_CallFunction>(Graph);
+		Adapter->SetFromFunction(ULoadRPGAssetsAsync::StaticClass()->FindFunctionByName(
+			GET_FUNCTION_NAME_CHECKED(ULoadRPGAssetsAsync, TypeLoadedAssets)));
+		Adapter->AllocateDefaultPins();
+		const auto OrdinaryPicker = FNodeFactory::CreatePinWidget(Adapter->FindPinChecked(TEXT("AssetClass"), EGPD_Input));
+		TestTrue(TEXT("An ordinary Asset Class pin of the same type keeps the stock picker"), OrdinaryPicker &&
+			OrdinaryPicker->GetType() == TEXT("SGraphPinClass"));
+
 		auto* TypedOutput = Action->FindPinChecked(AssetPin, EGPD_Output);
-		TestTrue(TEXT("The asset picker sets the output class and container"),
+		Schema->TrySetDefaultObject(*ClassPin, GeneratedQuestClass);
+		TestTrue(TEXT("An existing Quest Blueprint class still types the async output"),
+			TypedOutput->PinType.PinSubCategoryObject == GeneratedQuestClass);
+		Schema->TrySetDefaultObject(*ClassPin, nullptr);
+		TestTrue(TEXT("None restores the generic RPG asset output"), TypedOutput->PinType.PinSubCategoryObject == URPGPrimaryAsset::StaticClass());
+		Schema->TrySetDefaultObject(*ClassPin, UItemAsset::StaticClass());
+		TestTrue(TEXT("An Item class sets the output class and container"),
 			TypedOutput->PinType.PinSubCategoryObject == UItemAsset::StaticClass() && TypedOutput->PinType.IsArray() == bBatch);
 
 		FGraphNodeCreator<UK2Node_CallFunction> RecordCreator(*Graph);

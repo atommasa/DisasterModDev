@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Characters/EnemyEncounter.h"
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
 #include "EnemyGroup.generated.h"
@@ -27,6 +28,8 @@ public:
 	bool bHasMissingMembers = false;
 	UPROPERTY(BlueprintReadOnly, Category="Enemy Group")
 	bool bUnavailable = false;
+	UPROPERTY(BlueprintReadOnly, Category="Enemy Group")
+	bool bCleared = false;
 };
 
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FEnemyGroupChanged, AEnemyGroup*, Group);
@@ -54,6 +57,15 @@ public:
 	FEnemyGroupProgress GetGroupProgress();
 	UFUNCTION(BlueprintPure, Category="Enemy Group")
 	FString GetLastDiagnostic() const { return LastDiagnostic; }
+	UFUNCTION(BlueprintPure, Category="Enemy Group")
+	FEnemyEncounterKey GetEncounterKey() const;
+	UFUNCTION(BlueprintPure, Category="Enemy Group")
+	bool IsEncounterCleared() const;
+	// Use before spawning. ReserveEnemy also checks registration and saved clear state.
+	UFUNCTION(BlueprintPure, Category="Enemy Group")
+	bool CanSpawnEnemies() const;
+	void RetireLiveMembers();
+	static void RemoveEnemy(AActor* Enemy);
 
 public:
 	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Enemy Group")
@@ -61,15 +73,24 @@ public:
 	// Enable for Spawner/LS sources, then reserve members and explicitly complete registration.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category="Enemy Group", meta=(ExposeOnSpawn="true"))
 	bool bAllowFutureEnemies = false;
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Enemy Group|Respawn")
+	bool bPersistWhenCleared = false;
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Enemy Group|Respawn", meta=(EditCondition="bPersistWhenCleared"))
+	FName EncounterId;
+	// Turn off when the successful Quest End decides when the encounter retires.
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Enemy Group|Respawn", meta=(EditCondition="bPersistWhenCleared"))
+	bool bClearOnDefeatAll = true;
 	UPROPERTY(BlueprintAssignable, Category="Enemy Group")
 	FEnemyGroupChanged OnGroupChanged;
 
 protected:
+	virtual void PreInitializeComponents() override;
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
 	void InitializeRoster();
+	void RecordFullDefeat();
 	void RefreshMembers();
 	void NotifyChanged();
 	void ReleaseSubscriptions();

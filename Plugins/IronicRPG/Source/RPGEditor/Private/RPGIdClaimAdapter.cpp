@@ -86,10 +86,9 @@ namespace
 
 		virtual FText GetPolicyText() const override
 		{
-			return LOCTEXT("OrdinaryPolicy", "Owner-only Change / Clear requires an unsealed Id, a clean authored workspace "
-				"and a complete zero-reference audit. "
-				"Referenced Change can use Apply Rename after a complete certified Preview. Clear still requires zero references. "
-				"Connected runtime values and existing player saves are outside the Development Rename guarantee.");
+			return LOCTEXT("OrdinaryPolicy", "Change or clear an unsealed ID after saving the workspace and checking that it has no references.\n"
+				"Use Apply Rename when Check verifies an update path for every stored project reference. "
+				"Development Rename covers those stored references only.");
 		}
 
 		virtual FText DescribeReferencePreflight(bool bBlocked, int32 ManagedCount) const override

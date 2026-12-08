@@ -29,6 +29,7 @@ EStateTreeRunStatus FStateTreePartyFollowTask::EnterState(FStateTreeExecutionCon
 	CancelMove(Data);
 	Data.TargetLeader.Reset();
 	Data.TargetConfigurationRevision = 0;
+	Data.LastRequestedMode = EPartyFollowTargetMode::Hold;
 	Data.bWasAtFollowLocation = false;
 	Data.TimeSinceRepath = 0.0f;
 	Data.TimeWithoutNavigation = 0.0f;
@@ -63,6 +64,7 @@ EStateTreeRunStatus FStateTreePartyFollowTask::UpdateMove(FInstanceDataType& Dat
 		CancelMove(Data);
 		Data.TimeWithoutNavigation = 0.0f;
 		Data.TimeUntilMoveRetry = 0.0f;
+		Data.LastRequestedMode = EPartyFollowTargetMode::Hold;
 		Data.bWasAtFollowLocation = false;
 		Data.TargetLeader = Data.Target.LeaderActor;
 		Data.TargetConfigurationRevision = Data.Target.ConfigurationRevision;
@@ -85,6 +87,7 @@ EStateTreeRunStatus FStateTreePartyFollowTask::UpdateMove(FInstanceDataType& Dat
 	{
 		CancelMove(Data);
 		Data.TimeUntilMoveRetry = 0.0f;
+		Data.LastRequestedMode = EPartyFollowTargetMode::Hold;
 		return EStateTreeRunStatus::Running;
 	}
 	if (Data.Target.Location.ContainsNaN())
@@ -101,8 +104,10 @@ EStateTreeRunStatus FStateTreePartyFollowTask::UpdateMove(FInstanceDataType& Dat
 			Data.TimeUntilMoveRetry = FMath::Max(0.1f, Data.MinRepathInterval);
 		}
 	}
-	if (Data.TimeUntilMoveRetry > 0.0f) { return EStateTreeRunStatus::Running; }
-	const float Radius = FMath::Max(1.0f, Data.AcceptanceRadius);
+	const bool bAvoiding = Data.Target.Mode == EPartyFollowTargetMode::Avoid;
+	const bool bChangingMode = Data.Target.Mode != Data.LastRequestedMode;
+	if (Data.TimeUntilMoveRetry > 0.0f && !(bAvoiding && bChangingMode)) { return EStateTreeRunStatus::Running; }
+	const float Radius = FMath::Max(1.0f, bAvoiding ? Data.AvoidanceAcceptanceRadius : Data.AcceptanceRadius);
 	if (!Data.MoveTask && FVector::DistSquared(Pawn->GetNavAgentLocation(), Data.Target.Location) <= FMath::Square(Radius))
 	{
 		return EStateTreeRunStatus::Running;
@@ -114,19 +119,19 @@ EStateTreeRunStatus FStateTreePartyFollowTask::UpdateMove(FInstanceDataType& Dat
 		const FVector OldGoal = Data.MoveTask->GetMoveRequestRef().GetDestination();
 		const float GoalDeltaSquared = FVector::DistSquared(OldGoal, Data.Target.Location);
 		const bool bNormalRepath = Data.TimeUntilRepath <= 0.0f && GoalDeltaSquared >= FMath::Square(FMath::Max(1.0f, Data.RepathDistance));
+		const bool bCanRepathSoon = Data.TimeSinceRepath >= FMath::Max(0.01f, Data.NearGoalRepathInterval) &&
+			GoalDeltaSquared >= FMath::Square(FMath::Max(1.0f, Data.NearGoalRepathDistance));
 		const FNavPathSharedPtr Path = PathFollowing->GetPath();
-		bool bNearGoalRepath = false;
-		if (Data.Target.Mode == EPartyFollowTargetMode::Move && Path.IsValid() && Path->IsValid() &&
-			Data.TimeSinceRepath >= FMath::Max(0.01f, Data.NearGoalRepathInterval) &&
-			GoalDeltaSquared >= FMath::Square(FMath::Max(1.0f, Data.NearGoalRepathDistance)))
+		bool bEarlyRepath = bAvoiding && bCanRepathSoon;
+		if (!bAvoiding && bCanRepathSoon && Path.IsValid() && Path->IsValid())
 		{
 			const FVector AgentLocation = Pawn->GetNavAgentLocation();
 			const float RemainingLength = Path->GetLengthFromPosition(AgentLocation, PathFollowing->GetNextPathIndex());
 			const float LookAheadDistance = Radius + FMath::Max(60.0f, Pawn->GetVelocity().Size2D() * Data.RepathLookAheadTime);
 			const bool bGoalMovingAway = FVector::Dist2D(AgentLocation, Data.Target.Location) > FVector::Dist2D(AgentLocation, OldGoal) + 10.0f;
-			bNearGoalRepath = RemainingLength <= LookAheadDistance && bGoalMovingAway;
+			bEarlyRepath = RemainingLength <= LookAheadDistance && bGoalMovingAway;
 		}
-		if (!bNormalRepath && !bNearGoalRepath) { return EStateTreeRunStatus::Running; }
+		if (!bChangingMode && !bNormalRepath && !bEarlyRepath) { return EStateTreeRunStatus::Running; }
 	}
 	FAIMoveRequest Request;
 	Request.SetGoalLocation(Data.Target.Location);
@@ -141,6 +146,8 @@ EStateTreeRunStatus FStateTreePartyFollowTask::UpdateMove(FInstanceDataType& Dat
 	{
 		return EStateTreeRunStatus::Failed;
 	}
+	Data.LastRequestedMode = Data.Target.Mode;
+	Data.TimeUntilMoveRetry = 0.0f;
 	Data.MoveTask->SetUp(Data.AIController, Request);
 	if (Data.MoveTask->IsActive())
 	{

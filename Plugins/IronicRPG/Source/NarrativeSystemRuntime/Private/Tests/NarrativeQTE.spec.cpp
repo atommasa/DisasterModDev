@@ -19,7 +19,7 @@
 #include "EntitySystem/MovieSceneEntitySystemRunner.h"
 #include "Nodes/NarrativeDialogueNodeInfo.h"
 #include "Narrative/NarrativeQTEWidget.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Components/UIControlComponent.h"
 #include "Controllers/RPGPlayerController.h"
 #include "EnhancedInputComponent.h"

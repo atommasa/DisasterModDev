@@ -28,6 +28,7 @@
 #include "Characters/BaseCharacter.h"
 #include "Characters/EnemyGroup.h"
 #include "Characters/Components/CombatComponent.h"
+#include "Levels/RPGWorldSettings.h"
 #include "Tests/EnemyGroupTestSupport.h"
 #include "UObject/UnrealType.h"
 #include "LevelSequence.h"
@@ -60,6 +61,7 @@ namespace SequenceMarkTests
 		TStrongObjectPtr<UNarrativeRuntimeObserver> Observer{ NewObject<UNarrativeRuntimeObserver>() };
 		TStrongObjectPtr<ULevelSequence> Sequence{ NewObject<ULevelSequence>() };
 		TStrongObjectPtr<ULevelSequence> Next{ NewObject<ULevelSequence>() };
+		TStrongObjectPtr<UGameInstance> Game;
 		UWorld* World = nullptr;
 		UNarrativeSystemComponent* Component = nullptr;
 		UNarrativeCutsceneNodeInfo* Idle = nullptr;
@@ -69,10 +71,19 @@ namespace SequenceMarkTests
 		UNarrativeRuntimeNode* Choice = nullptr;
 		UNarrativeRuntimeNode* After = nullptr;
 
-		FFixture()
+		explicit FFixture(bool bWithGameInstance = false)
 		{
-			World = UWorld::CreateWorld(EWorldType::Game, false);
-			GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			if (bWithGameInstance)
+			{
+				Game.Reset(NewObject<UGameInstance>(GEngine));
+				Game->InitializeStandalone(FName(*FGuid::NewGuid().ToString()));
+				World = Game->GetWorld();
+			}
+			else
+			{
+				World = UWorld::CreateWorld(EWorldType::Game, false);
+				GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+			}
 			auto* Controller = World->SpawnActor<APlayerController>();
 			Component = NewObject<UNarrativeSystemComponent>(Controller);
 			Controller->AddInstanceComponent(Component);
@@ -139,6 +150,7 @@ namespace SequenceMarkTests
 			Component->StopDialogue();
 			FTSTicker::GetCoreTicker().Tick(0.01f);
 			GetMutableDefault<UNarrativeRuntimeTestDialogue>()->TestGraph = Previous.Get();
+			if (Game.IsValid()) { Game->Shutdown(); }
 			World->SetBegunPlay(false);
 			World->DestroyWorld(false);
 			GEngine->DestroyWorldContext(World);
@@ -906,15 +918,28 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSequenceEnemyGroupTest, "IronicRPG.Narrative.S
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FSequenceEnemyGroupTest::RunTest(const FString&)
 {
-	for (int32 Scenario = 0; Scenario < 3; ++Scenario)
+	for (int32 Scenario = 0; Scenario < 4; ++Scenario)
 	{
 		const bool bSpawn = Scenario == 1;
 		const bool bForeignWorld = Scenario == 2;
-		FFixture F;
+		const bool bPreviouslyCleared = Scenario == 3;
+		FFixture F(bPreviouslyCleared);
 		UWorld* GroupWorld = bForeignWorld ? UWorld::CreateWorld(EWorldType::Game, false) : F.World;
 		if (bForeignWorld) { GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(GroupWorld); }
 		auto* Group = GroupWorld->SpawnActor<AEnemyGroup>();
 		Group->bAllowFutureEnemies = true;
+		if (bPreviouslyCleared)
+		{
+			auto* Settings = CastChecked<ARPGWorldSettings>(GroupWorld->GetWorldSettings());
+			auto* ZoneField = FindFProperty<FStructProperty>(Settings->GetClass(), TEXT("GameZoneId"));
+			*ZoneField->ContainerPtrToValuePtr<FRPGId>(Settings) = FRPGId(TEXT("z.SequenceEncounterAutomation"));
+			Group->bPersistWhenCleared = true;
+			Group->EncounterId = TEXT("ClearedSequenceAmbush");
+			auto* Provider = IEnemyEncounterProvider::Find(GroupWorld);
+			if (!TestNotNull(TEXT("The game supplies its encounter save provider"), Provider)) { return false; }
+			if (!TestTrue(TEXT("The scene encounter was already cleared"), Provider->ClearEnemyEncounter(*GroupWorld, Group->GetEncounterKey(), false)))
+			{ return false; }
+		}
 		auto* Preview = F.World->SpawnActor<ABaseCharacter>();
 		UE::IronicRPG::Tests::ConfigureCombatActor(*Preview);
 		const FGuid Binding = MovieSceneHelpers::TryCreateCustomSpawnableBinding(F.Sequence.Get(), Preview);
@@ -936,6 +961,15 @@ bool FSequenceEnemyGroupTest::RunTest(const FString&)
 			TestFalse(TEXT("A cross-world group rejects playback before reservation"), F.Component->IsDialogueActive());
 			TestEqual(TEXT("The other world's roster is never mutated"), Group->GetGroupProgress().PlannedCount, 0);
 			GroupWorld->DestroyWorld(false); GEngine->DestroyWorldContext(GroupWorld);
+			continue;
+		}
+		if (bPreviouslyCleared)
+		{
+			F.Enter(0.3f);
+			if (!TestNotNull(TEXT("The scene still plays after its encounter was cleared"), F.Player())) { return false; }
+			const auto Objects = F.Player()->GetBoundObjects(UE::MovieScene::FFixedObjectBindingID(Binding, MovieSceneSequenceID::Root));
+			TestEqual(TEXT("The cleared group's Spawnable stays absent"), Objects.Num(), 0);
+			TestEqual(TEXT("The cleared group has no spawn reservation"), Group->GetGroupProgress().PlannedCount, 0);
 			continue;
 		}
 		TestEqual(TEXT("The unborn enemy is reserved before evaluation"), Group->GetGroupProgress().PlannedCount, 1);

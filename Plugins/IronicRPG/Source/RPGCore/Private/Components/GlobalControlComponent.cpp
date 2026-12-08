@@ -5,5 +5,5 @@
 
 void UGlobalControlComponent::OnControlModeChanged(const int32& NewControlMode)
 {
-	NewControlMode != 0 ? EnableAllInputs() : DisableAllInputs();
+	NewControlMode != 0 && CanDispatchMappedInput() ? EnableAllInputs() : DisableAllInputs();
 }

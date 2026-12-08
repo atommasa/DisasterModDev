@@ -173,6 +173,8 @@ bool UInteractableComponent::BuildFocusView(FInteractionFocusView& OutView, AAct
 	OutView.ActionTag = Interaction.ActionTag;
 	OutView.DisplayName = Interaction.DisplayName;
 	OutView.Icon = Interaction.Icon;
+	OutView.PromptWidgetClass = Interaction.PromptWidgetClass;
+	OutView.PromptText = Interaction.PromptText.IsEmptyOrWhitespace() ? Interaction.DisplayName : Interaction.PromptText;
 	OutView.bEnabled = bEnabled;
 	OutView.UnavailableReasonTag = bRuntimeStateInitialized ? UnavailableReasonTag : Interaction.InitialUnavailableReasonTag;
 	OutView.UnavailableReasonText = bRuntimeStateInitialized ? UnavailableReasonText : Interaction.InitialUnavailableReasonText;

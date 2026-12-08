@@ -3,18 +3,21 @@
 
 #include "RPGCheatEditor.h"
 
-#define LOCTEXT_NAMESPACE "FRPGCheatEditorModule"
+#include "CharacterCheatCommands.h"
+#include "HAL/IConsoleManager.h"
 
 void FRPGCheatEditorModule::StartupModule()
 {
-	
+	RegisterCharacterCheatCommands(CharacterCommands);
 }
 
 void FRPGCheatEditorModule::ShutdownModule()
 {
-	
+	for (IConsoleCommand* Command : CharacterCommands)
+	{
+		IConsoleManager::Get().UnregisterConsoleObject(Command);
+	}
+	CharacterCommands.Reset();
 }
 
-#undef LOCTEXT_NAMESPACE
-	
 IMPLEMENT_MODULE(FRPGCheatEditorModule, RPGCheatEditor)

@@ -4,9 +4,26 @@
 
 #include "CoreMinimal.h"
 #include "Components/Overlay.h"
+#include "GameplayTagContainer.h"
 #include "UIWidgetStack.generated.h"
 
 class UWidgetBase;
+
+USTRUCT()
+struct FUIWidgetStackEntry
+{
+    GENERATED_BODY()
+
+    UPROPERTY(Transient)
+    TObjectPtr<UWidgetBase> Widget = nullptr;
+
+    // The exact previous page hidden by this push.
+    UPROPERTY(Transient)
+    TObjectPtr<UWidgetBase> HiddenPreviousWidget = nullptr;
+
+    UPROPERTY(Transient)
+    FGameplayTag MenuAuthorityTag;
+};
 
 /**
  * A lightweight UMG-only page stack.
@@ -50,16 +67,16 @@ public:
     UFUNCTION(BlueprintPure, Category = "RPG|UI|Stack")
     bool ContainsWidget(const UWidgetBase* Widget) const;
 
+public:
+    UWidgetBase* GetMenuAuthorityWidget(FGameplayTag& OutTag) const;
+
+private:
+    friend class UUIControlComponent;
+
+    bool PushWidgetInternal(UWidgetBase* Widget, bool bClosePreviousWidget, FGameplayTag MenuAuthorityTag);
+    void RestoreHiddenPreviousWidget(UWidgetBase* HiddenPreviousWidget);
+
 private:
     UPROPERTY(Transient)
-    TArray<TObjectPtr<UWidgetBase>> WidgetStack;
-
-    /**
-     * Entry-aligned record of the exact previous page hidden by each push.
-     * This preserves visibility when close and overlay policies are mixed.
-     */
-    UPROPERTY(Transient)
-    TArray<TObjectPtr<UWidgetBase>> HiddenPreviousWidgets;
-
-    void RestoreHiddenPreviousWidget(UWidgetBase* HiddenPreviousWidget);
+    TArray<FUIWidgetStackEntry> WidgetStack;
 };

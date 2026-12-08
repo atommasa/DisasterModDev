@@ -533,6 +533,10 @@ bool FGameZoneMarkerSaveModuleRoundTripTest::RunTest(const FString& Parameters)
     FGameZoneSaveModule Module;
     Module.CurrentContext.ZoneId = PointData.ZoneId;
     Module.PointOverrides.Add(PointId, PointData);
+    FEnemyEncounterKey Encounter;
+    Encounter.ZoneId = PointData.ZoneId;
+    Encounter.EncounterId = TEXT("BridgeAmbush");
+    Module.ClearedEnemyEncounters.Add(Encounter);
 
     URPGSaveGame* SaveGame = NewObject<URPGSaveGame>();
     SaveGame->SaveModules.Add(
@@ -557,6 +561,9 @@ bool FGameZoneMarkerSaveModuleRoundTripTest::RunTest(const FString& Parameters)
         return false;
     }
 
+    TestTrue(TEXT("The cleared encounter survives in this zone"), LoadedModule->ClearedEnemyEncounters.Contains(Encounter));
+    Encounter.ZoneId = FRPGId(TEXT("z.OtherZone"));
+    TestFalse(TEXT("The same name in another zone stays open"), LoadedModule->ClearedEnemyEncounters.Contains(Encounter));
     const FGameZonePointData* LoadedPoint = LoadedModule->PointOverrides.Find(PointId);
     TestNotNull(TEXT("The PointId-indexed override survives the round trip"), LoadedPoint);
     if (!LoadedPoint)

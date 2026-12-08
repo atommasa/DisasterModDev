@@ -5,23 +5,55 @@
 #include "RPGIdBlueprintAssetType.h"
 #include "SRPGIdAssetPicker.h"
 
+#include "Assets/LoadRPGAssetAsync.h"
 #include "Assets/RPGPrimaryAsset.h"
 #include "Assets/RPGAssetManager.h"
 
 #include "DetailLayoutBuilder.h"
 #include "EdGraph/EdGraphPin.h"
 #include "EdGraph/EdGraphSchema.h"
+#include "EdGraphSchema_K2.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "PropertyCustomizationHelpers.h"
 #include "ScopedTransaction.h"
+#include "Styling/AppStyle.h"
 
+#include "K2Node_BaseAsyncTask.h"
 #include "K2Node_CallFunction.h"
 #include "K2Node_FunctionEntry.h"
 #include "K2Node_StructOperation.h"
 #include "K2Node_Variable.h"
+#include "Widgets/Input/SComboButton.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 
 #define LOCTEXT_NAMESPACE "RPGIdGraphPin"
+
+namespace
+{
+	bool IsRPGAsyncAssetClassPin(const UEdGraphPin& Pin)
+	{
+		if (Pin.Direction != EGPD_Input || Pin.PinName != TEXT("AssetClass") || Pin.PinType.IsContainer() ||
+			Pin.PinType.PinCategory != UEdGraphSchema_K2::PC_Class || Pin.PinType.PinSubCategoryObject != URPGPrimaryAsset::StaticClass())
+		{
+			return false;
+		}
+
+		const auto* AsyncNode = Cast<UK2Node_BaseAsyncTask>(Pin.GetOwningNodeUnchecked());
+		const UFunction* Factory = AsyncNode ? AsyncNode->GetFactoryFunction() : nullptr;
+		if (!Factory) { return false; }
+
+		return (Factory->GetOuterUClass() == ULoadRPGAssetAsync::StaticClass() &&
+				Factory->GetFName() == GET_FUNCTION_NAME_CHECKED(ULoadRPGAssetAsync, LoadRPGAssetByIdAsync)) ||
+			(Factory->GetOuterUClass() == ULoadRPGAssetsAsync::StaticClass() &&
+				Factory->GetFName() == GET_FUNCTION_NAME_CHECKED(ULoadRPGAssetsAsync, LoadRPGAssetsByIdsAsync));
+	}
+
+	FText GetAssetClassLabel(const UClass* Class)
+	{
+		return Class ? Class->GetDisplayNameText() : LOCTEXT("NoAssetClass", "None");
+	}
+}
 
 TSharedPtr<SGraphPin> FRPGIdGraphPinFactory::CreatePin(UEdGraphPin* InPin) const
 {
@@ -35,7 +67,83 @@ TSharedPtr<SGraphPin> FRPGIdGraphPinFactory::CreatePin(UEdGraphPin* InPin) const
 		return SNew(SRPGIdGraphPin, InPin);
 	}
 
+	if (IsRPGAsyncAssetClassPin(*InPin))
+	{
+		return SNew(SRPGAsyncAssetClassGraphPin, InPin);
+	}
+
 	return nullptr;
+}
+
+void SRPGAsyncAssetClassGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj)
+{
+	SGraphPin::Construct(SGraphPin::FArguments(), InGraphPinObj);
+}
+
+TArray<UClass*> SRPGAsyncAssetClassGraphPin::GetAssetClassChoices()
+{
+	const URPGAssetManager& AssetManager = URPGAssetManager::Get();
+	TArray<UClass*> Classes;
+	for (const FName Type : AssetManager.GetAllAssetTypes())
+	{
+		UClass* Class = AssetManager.GetAssetTypeClass(Type);
+		if (Class && Class->IsChildOf(URPGPrimaryAsset::StaticClass()))
+		{
+			Classes.AddUnique(Class);
+		}
+	}
+	Classes.Sort([](const UClass& Left, const UClass& Right) { return Left.GetDisplayNameText().CompareTo(Right.GetDisplayNameText()) < 0; });
+	return Classes;
+}
+
+TSharedRef<SWidget> SRPGAsyncAssetClassGraphPin::GetDefaultValueWidget()
+{
+	return SNew(SComboButton)
+		.ButtonStyle(FAppStyle::Get(), "PropertyEditor.AssetComboStyle")
+		.ContentPadding(FMargin(2.0f, 2.0f, 2.0f, 1.0f))
+		.Visibility(this, &SGraphPin::GetDefaultValueVisibility)
+		.OnGetMenuContent(this, &SRPGAsyncAssetClassGraphPin::BuildClassMenu)
+		.ButtonContent()
+		[
+			SNew(STextBlock)
+			.Font(FAppStyle::GetFontStyle("PropertyWindow.NormalFont"))
+			.Text(this, &SRPGAsyncAssetClassGraphPin::GetSelectedClassLabel)
+		];
+}
+
+TSharedRef<SWidget> SRPGAsyncAssetClassGraphPin::BuildClassMenu()
+{
+	FMenuBuilder Menu(true, nullptr);
+	Menu.AddMenuEntry(GetAssetClassLabel(nullptr), FText::GetEmpty(), FSlateIcon(),
+		FUIAction(FExecuteAction::CreateSP(this, &SRPGAsyncAssetClassGraphPin::SelectClass, TWeakObjectPtr<UClass>())));
+	for (UClass* Class : GetAssetClassChoices())
+	{
+		Menu.AddMenuEntry(GetAssetClassLabel(Class), FText::GetEmpty(), FSlateIcon(),
+			FUIAction(FExecuteAction::CreateSP(this, &SRPGAsyncAssetClassGraphPin::SelectClass, TWeakObjectPtr<UClass>(Class))));
+	}
+	return Menu.MakeWidget();
+}
+
+FText SRPGAsyncAssetClassGraphPin::GetSelectedClassLabel() const
+{
+	return GetAssetClassLabel(Cast<UClass>(GraphPinObj->DefaultObject));
+}
+
+void SRPGAsyncAssetClassGraphPin::SelectClass(TWeakObjectPtr<UClass> Class)
+{
+	UClass* NewClass = Class.Get();
+	if (!GraphPinObj || GraphPinObj->IsPendingKill() || !IsEditingEnabled() ||
+		Class.IsStale() || GraphPinObj->DefaultObject == NewClass)
+	{
+		return;
+	}
+
+	if (const UEdGraphSchema* Schema = GraphPinObj->GetSchema())
+	{
+		const FScopedTransaction Transaction(LOCTEXT("ChangeAssetClass", "Change RPG Asset Class"));
+		GraphPinObj->Modify();
+		Schema->TrySetDefaultObject(*GraphPinObj, NewClass);
+	}
 }
 
 void SRPGIdGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InGraphPinObj)

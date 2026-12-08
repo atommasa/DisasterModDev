@@ -5,9 +5,35 @@
 #include "GameFramework/PlayerController.h"
 #include "Kismet/KismetSystemLibrary.h"
 
+FRotator URPGSpringArmComponent::GetDesiredRotation() const
+{
+    if (bSolvingWithTransitionRotation && TransitionControlRotation.IsSet())
+    {
+        return TransitionControlRotation.GetValue();
+    }
+    return Super::GetDesiredRotation();
+}
+
+void URPGSpringArmComponent::SetTransitionControlRotation(TOptional<FRotator> Rotation)
+{
+    TransitionControlRotation = MoveTemp(Rotation);
+    if (TransitionControlRotation.IsSet())
+    {
+        UpdateDesiredArmLocation(bDoCollisionTest, bEnableCameraLag, bEnableCameraRotationLag, 0.0f);
+    }
+}
+
 void URPGSpringArmComponent::UpdateDesiredArmLocation(bool bDoTrace, bool bDoLocationLag, bool bDoRotationLag, float DeltaTime)
 {
-    Super::UpdateDesiredArmLocation(false, bDoLocationLag, bDoRotationLag, DeltaTime);
+    {
+        const bool bUsePawnRotation = bUsePawnControlRotation;
+        const bool bPreviewRotation = bUsePawnRotation && TransitionControlRotation.IsSet();
+        TGuardValue<bool> PreviewRotationGuard(bSolvingWithTransitionRotation, bPreviewRotation);
+        // GetTargetRotation uses GetDesiredRotation when the pawn-view lookup is disabled.
+        bUsePawnControlRotation = bUsePawnRotation && !bPreviewRotation;
+        Super::UpdateDesiredArmLocation(false, bDoLocationLag, bDoRotationLag, DeltaTime);
+        bUsePawnControlRotation = bUsePawnRotation;
+    }
 
     FVector DesiredLoc = GetSocketLocation(SocketName);
 

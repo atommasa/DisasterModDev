@@ -15,7 +15,7 @@
 #include "Targeting/AbilityTask_AimAtActionTarget.h"
 #include "Abilities/AnimNotify_TriggerEffect.h"
 #include "AbilitySystemBlueprintLibrary.h"
-#include "Characters/Components/CharacterAbilitySystemComponent.h"
+#include "Abilities/RPGAbilitySystemComponent.h"
 #include "Characters/CombatSignalSubsystem.h"
 #include "Characters/Components/CombatComponent.h"
 #include "Controllers/RPGAIController.h"
